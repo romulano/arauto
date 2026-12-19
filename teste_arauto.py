@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# teste_alfred.py — o que a ponte promete ao analista, verificado sem gastar
+# teste_arauto.py — o que a ponte promete ao analista, verificado sem gastar
 # uma chamada de IA de verdade.
 #
 # O `claude` aqui é falso: um script que registra o argv, o stdin, o cwd e o
@@ -21,20 +21,20 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import alfred  # noqa: E402
+import arauto  # noqa: E402
 
-# Nenhum teste toca no histórico de verdade (~/.local/share/alfred) nem no
+# Nenhum teste toca no histórico de verdade (~/.local/share/arauto) nem no
 # Ollama desta máquina: o banco vai para uma pasta temporária e o Ollama padrão
 # é uma porta onde ninguém escuta.
-_TMP_DB = tempfile.mkdtemp(prefix="teste-alfred-db-")
-os.environ["ALFRED_DB"] = os.path.join(_TMP_DB, "alfred.db")
-os.environ["ALFRED_OLLAMA"] = "http://127.0.0.1:9"
-os.environ.pop("ALFRED_HISTORICO", None)
+_TMP_DB = tempfile.mkdtemp(prefix="teste-arauto-db-")
+os.environ["ARAUTO_DB"] = os.path.join(_TMP_DB, "arauto.db")
+os.environ["ARAUTO_OLLAMA"] = "http://127.0.0.1:9"
+os.environ.pop("ARAUTO_HISTORICO", None)
 # Nem nas chaves de API de quem roda os testes: cada teste põe a sua, falsa, e a
 # API é um servidor local.
-for _v in ("ALFRED_ANTHROPIC_KEY", "ALFRED_OPENAI_KEY", "ALFRED_OPENROUTER_KEY",
-           "ALFRED_ANTHROPIC_URL", "ALFRED_OPENAI_URL", "ALFRED_OPENROUTER_URL", "ALFRED_MAX_TOKENS",
-           "ALFRED_API"):
+for _v in ("ARAUTO_ANTHROPIC_KEY", "ARAUTO_OPENAI_KEY", "ARAUTO_OPENROUTER_KEY",
+           "ARAUTO_ANTHROPIC_URL", "ARAUTO_OPENAI_URL", "ARAUTO_OPENROUTER_URL", "ARAUTO_MAX_TOKENS",
+           "ARAUTO_API"):
     os.environ.pop(_v, None)
 
 FALSO = r'''#!/usr/bin/env python3
@@ -143,7 +143,7 @@ ev({"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_token
 
 class Base(unittest.TestCase):
     def sobe(self, *extra, modo="ok", espera=0):
-        d = tempfile.mkdtemp(prefix="teste-alfred-")
+        d = tempfile.mkdtemp(prefix="teste-arauto-")
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
         falso = os.path.join(d, "claude-falso")
         with open(falso, "w") as f:
@@ -159,11 +159,11 @@ class Base(unittest.TestCase):
         self.log_codex = os.path.join(d, "chamada-codex.json")
         os.environ["FALSO_LOG_CODEX"] = self.log_codex
 
-        self.db = os.path.join(d, "alfred.db")
-        cfg = alfred.flags(["--claude", falso, "--codex", codex, "--db", self.db, *extra])
-        self.ponte = alfred.Ponte(cfg)
-        alfred.Handler.ponte, alfred.Handler.cfg = self.ponte, cfg
-        srv = ThreadingHTTPServer(("127.0.0.1", 0), alfred.Handler)
+        self.db = os.path.join(d, "arauto.db")
+        cfg = arauto.flags(["--claude", falso, "--codex", codex, "--db", self.db, *extra])
+        self.ponte = arauto.Ponte(cfg)
+        arauto.Handler.ponte, arauto.Handler.cfg = self.ponte, cfg
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), arauto.Handler)
         srv.daemon_threads = True
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         self.addCleanup(srv.shutdown)
@@ -198,7 +198,7 @@ class Base(unittest.TestCase):
 
 
 class ContratoV1(Base):
-    """O caminho padrão do analista: backend `alfred`, resposta em
+    """O caminho padrão do analista: backend `arauto`, resposta em
     choices.0.message.content. Errar esse campo não dá erro na largada — dá
     "campo não existe" no meio da corrida, com a chamada já paga."""
 
@@ -215,7 +215,7 @@ class ContratoV1(Base):
         self.assertEqual(doc["choices"][0]["finish_reason"], "stop")
         self.assertEqual(doc["usage"]["prompt_tokens"], 15)  # input + cache_read
         self.assertEqual(doc["usage"]["completion_tokens"], 3)
-        self.assertEqual(doc["alfred"]["custo_usd"], 0.0042)
+        self.assertEqual(doc["arauto"]["custo_usd"], 0.0042)
 
     def test_o_prompt_nao_passa_por_argv(self):
         """A razão de existir do stdin aqui: o prompt carrega a -ia-instrucao da
@@ -243,7 +243,7 @@ class ContratoV1(Base):
                   "--disable-slash-commands", "--permission-prompts"):
             self.assertIn(f, argv)
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "plan")
-        # cwd próprio: rodar de onde o alfred foi lançado faria o Claude Code
+        # cwd próprio: rodar de onde o arauto foi lançado faria o Claude Code
         # descobrir o CLAUDE.md e o git dali, em toda chamada, pago por token.
         self.assertNotEqual(self.chamada()["cwd"], os.getcwd())
 
@@ -322,7 +322,7 @@ class ContratoV1(Base):
 
 
 class ContratoRun(Base):
-    """O caminho legado, backend `alfred-run`: texto em `result`, ok em `ok`,
+    """O caminho legado, backend `arauto-run`: texto em `result`, ok em `ok`,
     erro em `raw.stderr`."""
 
     def test_sucesso(self):
@@ -475,7 +475,7 @@ class Fila(Base):
 
         self.assertFalse(r.ok)
         self.assertIn("desistiu", r.erro)
-        self.assertLess(gasto, 5, "o alfred ficou preso na fila em vez de largar a chamada")
+        self.assertLess(gasto, 5, "o arauto ficou preso na fila em vez de largar a chamada")
         self.assertFalse(os.path.exists(self.log),
                          "subiu um Claude Code pago para um cliente que já tinha ido embora")
 
@@ -757,14 +757,14 @@ class Andamento(Base):
 
 
 class VariosEnderecos(unittest.TestCase):
-    """A cópia em ~/job/alfred escuta em mais de um endereço: o loopback do
+    """A cópia em ~/job/arauto escuta em mais de um endereço: o loopback do
     analista e o gateway da rede Docker do Treino IA."""
 
     def test_enderecos_de(self):
-        self.assertEqual(alfred.enderecos_de("127.0.0.1:8765, 172.31.87.1:8765"),
+        self.assertEqual(arauto.enderecos_de("127.0.0.1:8765, 172.31.87.1:8765"),
                          [("127.0.0.1", 8765), ("172.31.87.1", 8765)])
-        self.assertEqual(alfred.enderecos_de("8766"), [("127.0.0.1", 8766)])
-        self.assertEqual(alfred.enderecos_de(" , "), [])
+        self.assertEqual(arauto.enderecos_de("8766"), [("127.0.0.1", 8766)])
+        self.assertEqual(arauto.enderecos_de(" , "), [])
 
     def test_sobe_em_dois_enderecos_e_espera_o_que_nao_existe(self):
         import socket
@@ -777,7 +777,7 @@ class VariosEnderecos(unittest.TestCase):
         parar = threading.Event()
         # 192.0.2.1 (TEST-NET-1) não existe nesta máquina: fica pendente sem derrubar os outros
         addr = f"127.0.0.1:{portas[0]},127.0.0.2:{portas[1]},192.0.2.1:{portas[0]}"
-        t = threading.Thread(target=alfred.main, args=(["--addr", addr, "--claude", "/bin/false"], parar), daemon=True)
+        t = threading.Thread(target=arauto.main, args=(["--addr", addr, "--claude", "/bin/false"], parar), daemon=True)
         t.start()
         try:
             for host, porta in (("127.0.0.1", portas[0]), ("127.0.0.2", portas[1])):
@@ -798,26 +798,26 @@ class VariosEnderecos(unittest.TestCase):
 
 class Formato(unittest.TestCase):
     def test_separar_junta_sistemas_e_marca_os_papeis(self):
-        s, p = alfred.separar([{"role": "system", "content": "a"},
+        s, p = arauto.separar([{"role": "system", "content": "a"},
                                {"role": "system", "content": "b"},
                                {"role": "user", "content": "pergunta"}])
         self.assertEqual(s, "a\n\nb")
         self.assertEqual(p, "pergunta")  # uma só: sem rótulo
-        s, p = alfred.separar([{"role": "user", "content": "1"},
+        s, p = arauto.separar([{"role": "user", "content": "1"},
                                {"role": "assistant", "content": "2"},
                                {"role": "user", "content": "3"}])
         self.assertEqual(p, "[user]\n1\n\n[assistant]\n2\n\n[user]\n3")
 
     def test_conteudo_em_blocos(self):
-        self.assertEqual(alfred.texto_de([{"type": "text", "text": "a"},
+        self.assertEqual(arauto.texto_de([{"type": "text", "text": "a"},
                                           {"type": "text", "text": "b"}]), "a\nb")
-        self.assertEqual(alfred.texto_de("x"), "x")
-        self.assertEqual(alfred.texto_de(None), "")
+        self.assertEqual(arauto.texto_de("x"), "x")
+        self.assertEqual(arauto.texto_de(None), "")
 
     def test_lista_aceita_string_e_lista(self):
-        self.assertEqual(alfred.lista("Bash, Write"), ["Bash", "Write"])
-        self.assertEqual(alfred.lista(["Bash"]), ["Bash"])
-        self.assertEqual(alfred.lista(None), [])
+        self.assertEqual(arauto.lista("Bash, Write"), ["Bash", "Write"])
+        self.assertEqual(arauto.lista(["Bash"]), ["Bash"])
+        self.assertEqual(arauto.lista(None), [])
 
 
 class Codex(Base):
@@ -834,7 +834,7 @@ class Codex(Base):
         self.assertEqual(doc["choices"][0]["message"]["content"], "CODEX gpt-6.2-sol IMAGENS=0: oi")
         self.assertEqual(doc["model"], "gpt-6.2-sol")
         self.assertEqual(doc["usage"], {"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 107})
-        self.assertEqual(doc["alfred"]["sessao"], "thr-1")
+        self.assertEqual(doc["arauto"]["sessao"], "thr-1")
         self.assertFalse(os.path.exists(self.log), "chamou o claude para um modelo GPT")
         # "GPT-6.1 Terra" (com espaço, como aparece na tela) e o prefixo codex:
         self.oi(model="GPT-6.1 Terra")
@@ -940,12 +940,12 @@ class Codex(Base):
         self.assertIn("falso", saude["codex"])
 
     def test_modelo_codex(self):
-        self.assertEqual(alfred.modelo_codex("GPT-6.2-SOL"), "gpt-6.2-sol")
-        self.assertEqual(alfred.modelo_codex(" GPT-6.1 Terra "), "gpt-6.1-terra")
-        self.assertEqual(alfred.modelo_codex("openai:o3"), "o3")
-        self.assertEqual(alfred.modelo_codex("codex:--json"), "")
+        self.assertEqual(arauto.modelo_codex("GPT-6.2-SOL"), "gpt-6.2-sol")
+        self.assertEqual(arauto.modelo_codex(" GPT-6.1 Terra "), "gpt-6.1-terra")
+        self.assertEqual(arauto.modelo_codex("openai:o3"), "o3")
+        self.assertEqual(arauto.modelo_codex("codex:--json"), "")
         for m in ("opus", "sonnet", "claude-opus-5-5", "fable", "", "claude-code"):
-            self.assertEqual(alfred.modelo_codex(m), "", m)
+            self.assertEqual(arauto.modelo_codex(m), "", m)
 
 
 class Seguranca(Base):
@@ -1056,7 +1056,7 @@ class Ollama(Base):
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "OLLAMA llama-falso:1b IMAGENS=0: oi")
         self.assertEqual(doc["usage"], {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15})
-        self.assertEqual(doc["alfred"]["provedor"], "ollama")
+        self.assertEqual(doc["arauto"]["provedor"], "ollama")
         p = FalsoOllama.pedidos[-1]
         self.assertEqual(p["messages"][0], {"role": "system", "content": "seja breve"})
         self.assertFalse(p["stream"])
@@ -1118,10 +1118,10 @@ class Ollama(Base):
         self.assertEqual(saude["ollama"], "0.0-falso")
 
     def test_modelo_ollama(self):
-        self.assertEqual(alfred.modelo_ollama("ollama:qwen3-coder:30b"), "qwen3-coder:30b")
-        self.assertEqual(alfred.modelo_ollama("Ollama: hf.co/x/y "), "hf.co/x/y")
-        self.assertEqual(alfred.modelo_ollama("ollama:-rf"), "")
-        self.assertEqual(alfred.modelo_ollama("opus"), "")
+        self.assertEqual(arauto.modelo_ollama("ollama:qwen3-coder:30b"), "qwen3-coder:30b")
+        self.assertEqual(arauto.modelo_ollama("Ollama: hf.co/x/y "), "hf.co/x/y")
+        self.assertEqual(arauto.modelo_ollama("ollama:-rf"), "")
+        self.assertEqual(arauto.modelo_ollama("opus"), "")
 
 
 class FalsaAPI(BaseHTTPRequestHandler):
@@ -1210,9 +1210,9 @@ class ChavesDeAPI(Base):
     pelo ambiente, vai só para o endereço configurado e não aparece em lugar
     nenhum que um cliente (ou outro processo) consiga ler."""
 
-    CHAVES = {"ALFRED_ANTHROPIC_KEY": "sk-ant-falsa-123", "ALFRED_OPENAI_KEY": "sk-falsa-456",
-              "ALFRED_OPENROUTER_KEY": "sk-or-falsa-789", "ALFRED_NOTHOLY_KEY": "nh_live_falsa-012",
-              "ALFRED_NVIDIA_KEY": "nvapi-falsa-345"}
+    CHAVES = {"ARAUTO_ANTHROPIC_KEY": "sk-ant-falsa-123", "ARAUTO_OPENAI_KEY": "sk-falsa-456",
+              "ARAUTO_OPENROUTER_KEY": "sk-or-falsa-789", "ARAUTO_NOTHOLY_KEY": "nh_live_falsa-012",
+              "ARAUTO_NVIDIA_KEY": "nvapi-falsa-345"}
 
     def sobe_api(self, *extra, chaves=None):
         FalsaAPI.pedidos = []
@@ -1235,7 +1235,7 @@ class ChavesDeAPI(Base):
         codigo, doc = self.oi("claude-opus-5-5", api=True, reasoning_effort="high")
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "ANTHROPIC claude-opus-5-5 IMAGENS=0: oi")
-        self.assertEqual(doc["alfred"]["provedor"], "anthropic")
+        self.assertEqual(doc["arauto"]["provedor"], "anthropic")
         # as três parcelas de entrada somadas, como no caminho do CLI; a leitura
         # de cache vai à parte, no campo que os clientes OpenAI já leem
         self.assertEqual(doc["usage"], {"prompt_tokens": 123, "completion_tokens": 7, "total_tokens": 130,
@@ -1243,7 +1243,7 @@ class ChavesDeAPI(Base):
         p = FalsaAPI.pedidos[-1]
         self.assertEqual(p["rota"], "/v1/messages")
         self.assertEqual(p["cabecalhos"]["x-api-key"], "sk-ant-falsa-123")
-        self.assertEqual(p["cabecalhos"]["anthropic-version"], alfred.VERSAO_API_ANTHROPIC)
+        self.assertEqual(p["cabecalhos"]["anthropic-version"], arauto.VERSAO_API_ANTHROPIC)
         self.assertEqual(p["corpo"], {"model": "claude-opus-5-5", "max_tokens": 16000, "system": "seja breve",
                                       "messages": [{"role": "user", "content": "oi"}],
                                       "output_config": {"effort": "high"}})
@@ -1278,10 +1278,10 @@ class ChavesDeAPI(Base):
         for extra in ({}, {"api": False}):
             codigo, doc = self.oi("claude-opus-5-5", **extra)
             self.assertEqual(codigo, 200, doc)
-            self.assertEqual(doc["alfred"]["provedor"], "claude")
+            self.assertEqual(doc["arauto"]["provedor"], "claude")
             codigo, doc = self.oi("GPT-6.2-Sol", **extra)
             self.assertEqual(codigo, 200, doc)
-            self.assertEqual(doc["alfred"]["provedor"], "codex")
+            self.assertEqual(doc["arauto"]["provedor"], "codex")
         self.assertEqual(FalsaAPI.pedidos, [])
 
     def test_apelido_do_claude_vira_nome_completo_na_api(self):
@@ -1298,7 +1298,7 @@ class ChavesDeAPI(Base):
         self.assertEqual(doc["result"], "ANTHROPIC claude-sonnet-5-5 IMAGENS=0: diga x")
         codigo, doc = self.oi("sonnet", api=False)
         self.assertEqual(codigo, 200, doc)
-        self.assertEqual(doc["alfred"]["provedor"], "claude")
+        self.assertEqual(doc["arauto"]["provedor"], "claude")
         _, saude = self.get("/healthz")
         self.assertTrue(saude["api_por_padrao"])
 
@@ -1318,7 +1318,7 @@ class ChavesDeAPI(Base):
         codigo, doc = self.oi("GPT-6.2-Sol", api=True, reasoning_effort="max", max_tokens=300)
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "CHAT gpt-6.2-sol IMAGENS=0: oi")
-        self.assertEqual(doc["alfred"]["provedor"], "openai")
+        self.assertEqual(doc["arauto"]["provedor"], "openai")
         p = FalsaAPI.pedidos[-1]
         self.assertEqual(p["rota"], "/chat/completions")
         self.assertEqual(p["cabecalhos"]["authorization"], "Bearer sk-falsa-456")
@@ -1333,8 +1333,8 @@ class ChavesDeAPI(Base):
         codigo, doc = self.oi("openrouter:meta/llama-4:free", effort="low")
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "CHAT meta/llama-4:free IMAGENS=0: oi")
-        self.assertEqual(doc["alfred"]["provedor"], "openrouter")
-        self.assertEqual(doc["alfred"]["custo_usd"], 0.0042)
+        self.assertEqual(doc["arauto"]["provedor"], "openrouter")
+        self.assertEqual(doc["arauto"]["custo_usd"], 0.0042)
         p = FalsaAPI.pedidos[-1]
         self.assertEqual(p["cabecalhos"]["authorization"], "Bearer sk-or-falsa-789")
         self.assertEqual(p["corpo"]["reasoning"], {"effort": "low"})
@@ -1345,7 +1345,7 @@ class ChavesDeAPI(Base):
         codigo, doc = self.oi("notholy:notholy-wisp", effort="max", max_tokens=50)
         self.assertEqual(codigo, 200, doc)
         self.assertEqual(doc["choices"][0]["message"]["content"], "CHAT notholy-wisp IMAGENS=0: oi")
-        self.assertEqual(doc["alfred"]["provedor"], "notholy")
+        self.assertEqual(doc["arauto"]["provedor"], "notholy")
         p = FalsaAPI.pedidos[-1]
         self.assertEqual(p["rota"], "/chat/completions")
         self.assertEqual(p["cabecalhos"]["authorization"], "Bearer nh_live_falsa-012")
@@ -1365,7 +1365,7 @@ class ChavesDeAPI(Base):
         self.sobe_api("-e", "max")
         codigo, doc = self.oi("nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b")
         self.assertEqual(codigo, 200, doc)
-        self.assertEqual(doc["alfred"]["provedor"], "nvidia")
+        self.assertEqual(doc["arauto"]["provedor"], "nvidia")
         self.assertEqual(doc["choices"][0]["message"]["content"],
                          "CHAT nvidia/nemotron-3.5-super-vl-120b-a12b IMAGENS=0: oi")
         p = FalsaAPI.pedidos[-1]
@@ -1379,7 +1379,7 @@ class ChavesDeAPI(Base):
 
     def test_colab(self):
         from unittest.mock import patch
-        with patch.dict(os.environ, ALFRED_COLAB_KEY="teste"):
+        with patch.dict(os.environ, ARAUTO_COLAB_KEY="teste"):
             self.sobe("--colab-url", "https://colab.example/v1/")
         self.assertIn("colab:qwen3-14b", [m["id"] for m in self.get("/v1/models")[1]["data"]])
         resposta = b'{"choices":[{"message":{"content":"12"}}]}'
@@ -1398,13 +1398,13 @@ class ChavesDeAPI(Base):
 
     def test_colab_url(self):
         for url in ("http://host/v1", "https:///v1", "https://colab.research.google.com/drive/id"):
-            self.assertFalse(alfred.url_colab_valida(url))
+            self.assertFalse(arauto.url_colab_valida(url))
 
     def test_colibri_local_vai_sem_chave(self):
         self.sobe_api("-e", "max")
         codigo, doc = self.oi("colibri:qwen3-coder-30b")
         self.assertEqual(codigo, 200, doc)
-        self.assertEqual(doc["alfred"]["provedor"], "colibri")
+        self.assertEqual(doc["arauto"]["provedor"], "colibri")
         self.assertEqual(doc["choices"][0]["message"]["content"], "CHAT qwen3-coder-30b IMAGENS=0: oi")
         p = FalsaAPI.pedidos[-1]
         self.assertEqual(p["rota"], "/chat/completions")
@@ -1473,10 +1473,10 @@ class ChavesDeAPI(Base):
                          {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}})
 
     def test_sem_chave_recusa_sem_sair_da_maquina(self):
-        self.sobe_api(chaves={"ALFRED_OPENAI_KEY": "sk-falsa-456"})
+        self.sobe_api(chaves={"ARAUTO_OPENAI_KEY": "sk-falsa-456"})
         codigo, doc = self.oi("claude-opus-5-5", api=True)
         self.assertEqual(codigo, 502)
-        self.assertIn("ALFRED_ANTHROPIC_KEY", doc["error"]["message"])
+        self.assertIn("ARAUTO_ANTHROPIC_KEY", doc["error"]["message"])
         self.assertEqual(FalsaAPI.pedidos, [])
         _, saude = self.get("/healthz")
         self.assertEqual(saude["chaves_api"], {"anthropic": False, "openai": True, "openrouter": False, "notholy": False, "nvidia": False, "colibri": False, "colab": False})
@@ -1504,7 +1504,7 @@ class ChavesDeAPI(Base):
         with self.assertRaises(SystemExit), open(os.devnull, "w") as nada:
             antes, sys.stderr = sys.stderr, nada
             try:
-                alfred.flags(["--anthropic-key", "x"])
+                arauto.flags(["--anthropic-key", "x"])
             finally:
                 sys.stderr = antes
 
@@ -1542,22 +1542,22 @@ class ChavesDeAPI(Base):
         self.assertLess(time.time() - t0, 15)
 
     def test_modelo_api(self):
-        self.assertEqual(alfred.modelo_api("claude-opus-5-5"), ("", ""))
-        self.assertEqual(alfred.modelo_pela_api("claude-opus-5-5"), ("anthropic", "claude-opus-5-5"))
-        self.assertEqual(alfred.modelo_pela_api(" Haiku "), ("anthropic", "claude-haiku-5-5"))
-        self.assertEqual(alfred.modelo_pela_api("GPT-6.2 Sol"), ("openai", "gpt-6.2-sol"))
-        self.assertEqual(alfred.modelo_pela_api("openai:novo-modelo"), ("openai", "novo-modelo"))
-        self.assertEqual(alfred.modelo_pela_api("--x"), ("anthropic", ""))
-        self.assertEqual(alfred.modelo_pela_api(""), ("anthropic", ""))
-        self.assertEqual(alfred.modelo_api("openrouter:anthropic/claude-sonnet-5.5"),
+        self.assertEqual(arauto.modelo_api("claude-opus-5-5"), ("", ""))
+        self.assertEqual(arauto.modelo_pela_api("claude-opus-5-5"), ("anthropic", "claude-opus-5-5"))
+        self.assertEqual(arauto.modelo_pela_api(" Haiku "), ("anthropic", "claude-haiku-5-5"))
+        self.assertEqual(arauto.modelo_pela_api("GPT-6.2 Sol"), ("openai", "gpt-6.2-sol"))
+        self.assertEqual(arauto.modelo_pela_api("openai:novo-modelo"), ("openai", "novo-modelo"))
+        self.assertEqual(arauto.modelo_pela_api("--x"), ("anthropic", ""))
+        self.assertEqual(arauto.modelo_pela_api(""), ("anthropic", ""))
+        self.assertEqual(arauto.modelo_api("openrouter:anthropic/claude-sonnet-5.5"),
                          ("openrouter", "anthropic/claude-sonnet-5.5"))
-        self.assertEqual(alfred.modelo_api("openrouter:-rf"), ("openrouter", ""))
-        self.assertEqual(alfred.modelo_api("openai:gpt-6.2-sol"), ("", ""))
-        self.assertEqual(alfred.modelo_api("sonnet"), ("", ""))
+        self.assertEqual(arauto.modelo_api("openrouter:-rf"), ("openrouter", ""))
+        self.assertEqual(arauto.modelo_api("openai:gpt-6.2-sol"), ("", ""))
+        self.assertEqual(arauto.modelo_api("sonnet"), ("", ""))
 
 
 class Historico(Base):
-    """Tudo o que o alfred fez fica no SQLite do dono; conversa com
+    """Tudo o que o arauto fez fica no SQLite do dono; conversa com
     `conversa_id` é lembrada na pergunta seguinte."""
 
     def ler(self, rota, origem=None, cabecalhos=None):
@@ -1579,7 +1579,7 @@ class Historico(Base):
         self.assertEqual(codigo, 200)
         self.assertEqual(len(h["data"]), 1)
         c = h["data"][0]
-        self.assertEqual(c["id"], doc["alfred"]["chamada_id"])
+        self.assertEqual(c["id"], doc["arauto"]["chamada_id"])
         self.assertTrue(c["ok"])
         self.assertEqual((c["provedor"], c["modelo"], c["sistema"]), ("claude", "sonnet", "sis"))
         self.assertIn("pergunta um", c["entrada"])
@@ -1591,11 +1591,11 @@ class Historico(Base):
         self.sobe()
         _, a = self.post("/v1/chat/completions", {"conversa_id": "nova", "messages": [
             {"role": "user", "content": "meu nome é Ana"}]})
-        cid = a["alfred"]["conversa_id"]
+        cid = a["arauto"]["conversa_id"]
         self.assertTrue(cid)
         _, b = self.post("/v1/chat/completions", {"conversa_id": cid, "messages": [
             {"role": "user", "content": "qual é o meu nome?"}]})
-        self.assertEqual(b["alfred"]["conversa_id"], cid)
+        self.assertEqual(b["arauto"]["conversa_id"], cid)
         entrada = self.chamada()["stdin"]
         self.assertIn("[user]\nmeu nome é Ana", entrada)
         self.assertIn("[assistant]\nRESPOSTA: meu nome é Ana", entrada)
@@ -1693,11 +1693,11 @@ class Historico(Base):
         self.sobe()
         self.post("/v1/chat/completions", {"conversa_id": "c4", "messages": [{"role": "user", "content": "oi"}]})
         saida = os.path.join(os.path.dirname(self.db), "export.json")
-        self.assertEqual(alfred.main(["--db", self.db, "--exportar", saida]), 0)
+        self.assertEqual(arauto.main(["--db", self.db, "--exportar", saida]), 0)
         self.assertEqual(stat.S_IMODE(os.stat(saida).st_mode), 0o600)
         with open(saida) as f:
             doc = json.load(f)
-        self.assertEqual(doc["formato"], "alfred-historico")
+        self.assertEqual(doc["formato"], "arauto-historico")
         self.assertEqual(doc["conversas"][0]["id"], "c4")
         self.assertEqual(len(doc["conversas"][0]["mensagens"]), 2)
         self.assertEqual(len(doc["chamadas"]), 1)

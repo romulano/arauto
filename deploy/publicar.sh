@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Publica o alfred no servidor, dentro da rede Docker isolada `ia_local`.
+# Publica o arauto no servidor, dentro da rede Docker isolada `ia_local`.
 #
 #   SERVIDOR=root@host deploy/publicar.sh
 #
 # Repetível: rodar de novo só atualiza o que mudou. O .env do servidor (token do
-# alfred e autenticação do Claude) é criado na primeira vez e nunca sobrescrito.
+# arauto e autenticação do Claude) é criado na primeira vez e nunca sobrescrito.
 set -euo pipefail
 SERVIDOR=${SERVIDOR:?defina SERVIDOR=usuario@host}
-DESTINO=/opt/alfred
+DESTINO=/opt/arauto
 aqui="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ssh "$SERVIDOR" "mkdir -p $DESTINO && chmod 700 $DESTINO"
-rsync -a --chmod=F644 "$aqui/../alfred.py" "$aqui/Dockerfile" "$aqui/compose.yaml" "$aqui/.dockerignore" "$SERVIDOR:$DESTINO/"
+rsync -a --chmod=F644 "$aqui/../arauto.py" "$aqui/Dockerfile" "$aqui/compose.yaml" "$aqui/.dockerignore" "$SERVIDOR:$DESTINO/"
 rsync -a --chmod=F755 "$aqui/ia-local-isolamento.sh" "$SERVIDOR:/usr/local/sbin/"
 rsync -a --chmod=F644 "$aqui/ia-local-isolamento.service" "$SERVIDOR:/etc/systemd/system/"
 
@@ -39,11 +39,11 @@ systemctl restart ia-local-isolamento.service
 if [ ! -f .env ]; then
   umask 077
   cat >.env <<EOF
-# Token do alfred: todo POST precisa de "Authorization: Bearer <token>".
-ALFRED_TOKEN=$(openssl rand -hex 32)
+# Token do arauto: todo POST precisa de "Authorization: Bearer <token>".
+ARAUTO_TOKEN=$(openssl rand -hex 32)
 
 # Autenticação do Claude Code dentro do container. Gere com "claude setup-token"
-# (vale 1 ano, é só do alfred) e descomente:
+# (vale 1 ano, é só do arauto) e descomente:
 # CLAUDE_CODE_OAUTH_TOKEN=
 EOF
 fi

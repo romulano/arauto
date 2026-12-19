@@ -1,6 +1,6 @@
-alfred.conf
-alfred.log
-alfred.pid
+arauto.conf
+arauto.log
+arauto.pid
 __pycache__/
 progresso.json
-alfred.conf.bak*
+arauto.conf.bak*

@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/logo.svg" alt="alfred" width="160">
+  <img src="img/logo.svg" alt="arauto" width="200">
 </p>
 
 <p align="center">
-  <b>O pombo-correio das suas IAs.</b><br>
+  <b>Um só endereço para todas as suas IAs.</b><br>
   Uma API local, no formato da OpenAI, que serve o Claude Code, o Codex e o Ollama da sua máquina —
   ou a Anthropic, a OpenAI e o OpenRouter pela sua chave de API —
   e lembra de tudo o que fez, num histórico que é só seu.
@@ -15,18 +15,18 @@
 
 Os CLIs de IA (`claude`, `codex`) são programas de terminal: leem o prompt no
 stdin e escrevem a resposta no stdout. Muita coisa útil, porém, só sabe falar
-HTTP. O **alfred** é a ponte: um servidor local que recebe um
+HTTP. O **arauto** é a ponte: um servidor local que recebe um
 `POST /v1/chat/completions` (o formato da OpenAI), entrega o pedido à IA certa e
 devolve a resposta no formato que o cliente espera.
 
 ```
-seu programa ──POST /v1/chat/completions──▶ alfred ──┬─ claude -p ─────▶ Claude Code
+seu programa ──POST /v1/chat/completions──▶ arauto ──┬─ claude -p ─────▶ Claude Code
              ◀── choices.0.message.content ──        ├─ codex exec ────▶ Codex (GPT)
                                                      ├─ HTTP /api/chat ▶ Ollama (local)
                                                      └─ HTTPS + chave ─▶ Anthropic · OpenAI · OpenRouter
                                                             │
                                                             ▼
-                                             ~/.local/share/alfred/alfred.db
+                                             ~/.local/share/arauto/arauto.db
                                                (histórico e conversas, 0600)
 ```
 
@@ -51,7 +51,7 @@ seu programa ──POST /v1/chat/completions──▶ alfred ──┬─ claude
 
 | o quê | para quê | obrigatório? |
 |---|---|---|
-| Linux ou macOS com **Python 3.10+** | rodar o alfred | sim |
+| Linux ou macOS com **Python 3.10+** | rodar o arauto | sim |
 | **Claude Code** (`claude`) com login feito | modelos `opus`, `sonnet`, `haiku`, `fable` | ao menos um provedor |
 | **Codex** (`codex`) com login feito | modelos `GPT-…` | opcional |
 | **Ollama** rodando, com algum modelo baixado | modelos `ollama:<nome>`, 100% locais | opcional |
@@ -83,28 +83,28 @@ ollama serve &              # se ele ainda não roda como serviço
 ollama pull qwen3-coder:30b # ou qualquer outro do `ollama list`
 ```
 
-O alfred usa esses logins como estão — ele não guarda nem vê senha ou token de
+O arauto usa esses logins como estão — ele não guarda nem vê senha ou token de
 nenhum provedor.
 
-### 3. Baixe o alfred
+### 3. Baixe o arauto
 
 ```bash
-git clone https://github.com/romulano/alfred.git
-cd alfred
+git clone https://github.com/romulano/arauto.git
+cd arauto
 ```
 
 ### 4. Configure
 
 ```bash
-./iniciar.sh status   # na primeira vez cria o alfred.conf (0600, fora do git) e diz que está fora do ar
-$EDITOR alfred.conf
+./iniciar.sh status   # na primeira vez cria o arauto.conf (0600, fora do git) e diz que está fora do ar
+$EDITOR arauto.conf
 ```
 
 O mínimo é escolher o modelo padrão e onde escutar. Para uso só nesta máquina:
 
 ```ini
-ALFRED_MODELO=sonnet
-ALFRED_ADDR=127.0.0.1:8765
+ARAUTO_MODELO=sonnet
+ARAUTO_ADDR=127.0.0.1:8765
 ```
 
 Todas as opções estão em [Configuração](#configuração).
@@ -112,7 +112,7 @@ Todas as opções estão em [Configuração](#configuração).
 ### 5. Suba e teste
 
 ```bash
-./iniciar.sh fundo    # em segundo plano, log em alfred.log
+./iniciar.sh fundo    # em segundo plano, log em arauto.log
 ./iniciar.sh status   # no ar? quais provedores? quanto já gastou?
 
 curl -s localhost:8765/v1/chat/completions \
@@ -126,51 +126,51 @@ Para rodar no terminal, com o log na tela: `./iniciar.sh` (Ctrl+C sai).
 
 Qualquer cliente compatível com a OpenAI funciona trocando a URL base para
 `http://127.0.0.1:8765/v1`. A chave de API pode ser qualquer texto — ou o
-`ALFRED_TOKEN`, se você configurar um.
+`ARAUTO_TOKEN`, se você configurar um.
 
 ```python
 from openai import OpenAI
-ia = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="alfred")
+ia = OpenAI(base_url="http://127.0.0.1:8765/v1", api_key="arauto")
 r = ia.chat.completions.create(model="sonnet", messages=[{"role": "user", "content": "oi"}])
 print(r.choices[0].message.content)
 ```
 
 ## Configuração
 
-Tudo fica no `alfred.conf` (criado a partir do [`alfred.conf.exemplo`](alfred.conf.exemplo)).
-Qualquer variável do ambiente vence o arquivo (`ALFRED_MODELO=opus ./iniciar.sh`), e
-argumentos extras vão direto ao `alfred.py` (`./iniciar.sh -e high`).
+Tudo fica no `arauto.conf` (criado a partir do [`arauto.conf.exemplo`](arauto.conf.exemplo)).
+Qualquer variável do ambiente vence o arquivo (`ARAUTO_MODELO=opus ./iniciar.sh`), e
+argumentos extras vão direto ao `arauto.py` (`./iniciar.sh -e high`).
 
 | variável | padrão | o quê |
 |---|---|---|
-| `ALFRED_MODELO` | padrão do CLI | modelo de quem não pede um: `opus`, `sonnet`, `haiku`, `fable`, nome completo (`claude-opus-5-5`…), um GPT (`GPT-6.2-Sol`) ou `ollama:<nome>`. O cliente pode pedir outro por chamada no campo `model`. |
-| `ALFRED_ESFORCO` | padrão do CLI | quanto o modelo pensa: `low`, `medium`, `high`, `xhigh`, `max` (e `ultra`, só no Codex). O cliente pode pedir por chamada (`reasoning_effort`). O Ollama ignora. |
-| `ALFRED_ADDR` | `127.0.0.1:8765` | onde escutar; vários endereços separados por vírgula. Um endereço que ainda não existe (a rede de um Docker que não subiu) é tentado de novo a cada 15 s. |
-| `ALFRED_TOKEN` | vazio | com valor, todo POST e a leitura do histórico pedem `Authorization: Bearer <token>`. **Configure sempre que escutar fora do 127.0.0.1.** |
-| `ALFRED_PARALELAS` | `2` | quantas chamadas rodam ao mesmo tempo; as outras esperam na fila. |
-| `ALFRED_CLAUDE` | `claude` do PATH | caminho do CLI do Claude Code. |
-| `ALFRED_CODEX` | `codex` do PATH | caminho do CLI do Codex. |
-| `ALFRED_OLLAMA` | `http://127.0.0.1:11434` | endereço da API do Ollama. |
-| `ALFRED_ANTHROPIC_KEY` | vazio | chave de API da Anthropic, usada quando um modelo do Claude vem com `"api": true`. **Só pelo `alfred.conf` ou pelo ambiente** — não existe flag. |
-| `ALFRED_OPENAI_KEY` | vazio | chave de API da OpenAI, usada quando um modelo GPT vem com `"api": true`. |
-| `ALFRED_API` | `0` | `1` = Claude e GPT vão pela API quando o pedido não traz o campo `api` (o padrão é o CLI). |
-| `ALFRED_OPENROUTER_KEY` | vazio | chave do OpenRouter, para os modelos `openrouter:<nome>`. |
-| `ALFRED_NOTHOLY_KEY` | vazio | chave da NotHoly (`nh_live_…`), para os modelos `notholy:<nome>`. |
-| `ALFRED_NVIDIA_KEY` | vazio | chave da NVIDIA (`nvapi-…`, de build.nvidia.com/settings/api-keys), para os modelos `nvidia:<dono/nome>`. |
-| `ALFRED_ANTHROPIC_URL`, `ALFRED_OPENAI_URL`, `ALFRED_OPENROUTER_URL`, `ALFRED_NOTHOLY_URL`, `ALFRED_NVIDIA_URL` | o endereço oficial de cada um | para apontar a um proxy ou a um serviço compatível. |
-| `ALFRED_MAX_TOKENS` | `16000` | teto de tokens da resposta na API da Anthropic, quando o pedido não traz `max_tokens`. |
-| `ALFRED_DB` | `~/.local/share/alfred/alfred.db` | o SQLite do histórico. |
-| `ALFRED_HISTORICO` | `1` | `0` desliga o histórico: nada é gravado e `conversa_id` é recusado. |
-| `ALFRED_FFMPEG` | `ffmpeg` do PATH | caminho do ffmpeg. |
-| `ALFRED_QUADROS_VIDEO` | `8` | quantos quadros tirar de cada vídeo. |
-| `ALFRED_MAX_CORPO_MB` | `64` | teto de um pedido, contando fotos e vídeos em base64. |
-| `ALFRED_JOB_TETO` | `1800` | quanto um trabalho que virou ticket pode rodar, em segundos. |
+| `ARAUTO_MODELO` | padrão do CLI | modelo de quem não pede um: `opus`, `sonnet`, `haiku`, `fable`, nome completo (`claude-opus-5-5`…), um GPT (`GPT-6.2-Sol`) ou `ollama:<nome>`. O cliente pode pedir outro por chamada no campo `model`. |
+| `ARAUTO_ESFORCO` | padrão do CLI | quanto o modelo pensa: `low`, `medium`, `high`, `xhigh`, `max` (e `ultra`, só no Codex). O cliente pode pedir por chamada (`reasoning_effort`). O Ollama ignora. |
+| `ARAUTO_ADDR` | `127.0.0.1:8765` | onde escutar; vários endereços separados por vírgula. Um endereço que ainda não existe (a rede de um Docker que não subiu) é tentado de novo a cada 15 s. |
+| `ARAUTO_TOKEN` | vazio | com valor, todo POST e a leitura do histórico pedem `Authorization: Bearer <token>`. **Configure sempre que escutar fora do 127.0.0.1.** |
+| `ARAUTO_PARALELAS` | `2` | quantas chamadas rodam ao mesmo tempo; as outras esperam na fila. |
+| `ARAUTO_CLAUDE` | `claude` do PATH | caminho do CLI do Claude Code. |
+| `ARAUTO_CODEX` | `codex` do PATH | caminho do CLI do Codex. |
+| `ARAUTO_OLLAMA` | `http://127.0.0.1:11434` | endereço da API do Ollama. |
+| `ARAUTO_ANTHROPIC_KEY` | vazio | chave de API da Anthropic, usada quando um modelo do Claude vem com `"api": true`. **Só pelo `arauto.conf` ou pelo ambiente** — não existe flag. |
+| `ARAUTO_OPENAI_KEY` | vazio | chave de API da OpenAI, usada quando um modelo GPT vem com `"api": true`. |
+| `ARAUTO_API` | `0` | `1` = Claude e GPT vão pela API quando o pedido não traz o campo `api` (o padrão é o CLI). |
+| `ARAUTO_OPENROUTER_KEY` | vazio | chave do OpenRouter, para os modelos `openrouter:<nome>`. |
+| `ARAUTO_NOTHOLY_KEY` | vazio | chave da NotHoly (`nh_live_…`), para os modelos `notholy:<nome>`. |
+| `ARAUTO_NVIDIA_KEY` | vazio | chave da NVIDIA (`nvapi-…`, de build.nvidia.com/settings/api-keys), para os modelos `nvidia:<dono/nome>`. |
+| `ARAUTO_ANTHROPIC_URL`, `ARAUTO_OPENAI_URL`, `ARAUTO_OPENROUTER_URL`, `ARAUTO_NOTHOLY_URL`, `ARAUTO_NVIDIA_URL` | o endereço oficial de cada um | para apontar a um proxy ou a um serviço compatível. |
+| `ARAUTO_MAX_TOKENS` | `16000` | teto de tokens da resposta na API da Anthropic, quando o pedido não traz `max_tokens`. |
+| `ARAUTO_DB` | `~/.local/share/arauto/arauto.db` | o SQLite do histórico. |
+| `ARAUTO_HISTORICO` | `1` | `0` desliga o histórico: nada é gravado e `conversa_id` é recusado. |
+| `ARAUTO_FFMPEG` | `ffmpeg` do PATH | caminho do ffmpeg. |
+| `ARAUTO_QUADROS_VIDEO` | `8` | quantos quadros tirar de cada vídeo. |
+| `ARAUTO_MAX_CORPO_MB` | `64` | teto de um pedido, contando fotos e vídeos em base64. |
+| `ARAUTO_JOB_TETO` | `1800` | quanto um trabalho que virou ticket pode rodar, em segundos. |
 
 Os comandos do dia a dia:
 
 ```bash
 ./iniciar.sh                          # no terminal (Ctrl+C sai)
-./iniciar.sh fundo                    # em segundo plano, log em alfred.log
+./iniciar.sh fundo                    # em segundo plano, log em arauto.log
 ./iniciar.sh status                   # estado, provedores, chamadas e custo
 ./iniciar.sh parar                    # encerra (espera soltar as portas)
 ./iniciar.sh exportar historico.json  # o histórico inteiro em JSON (0600)
@@ -186,11 +186,11 @@ O provedor sai do campo `model`, por chamada:
 | `GPT-6.2-Sol`, `gpt-6.1-terra`, `GPT-6 Luna`… (qualquer caixa), `codex:<slug>`, `openai:<slug>` | Codex (`codex exec`) |
 | `ollama:<nome>`, ex. `ollama:qwen3-coder:30b` | Ollama, direto pela API HTTP |
 | os mesmos modelos de Claude e GPT, com `"api": true` no pedido | API da Anthropic ou da OpenAI, com a chave ([Chaves de API](#chaves-de-api)) |
-| `openrouter:<nome>`, ex. `openrouter:anthropic/claude-sonnet-5.5` | OpenRouter, com a `ALFRED_OPENROUTER_KEY` |
-| `notholy:<nome>`, ex. `notholy:notholy-wisp` | NotHoly (`api.notholy.com`), com a `ALFRED_NOTHOLY_KEY` |
-| `nvidia:<dono/nome>`, ex. `nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b` | NVIDIA NIM (`integrate.api.nvidia.com`), com a `ALFRED_NVIDIA_KEY`. A lista: `curl -s https://integrate.api.nvidia.com/v1/models` |
-| `colab:qwen3-14b` | Qwen3-14B no Colab, somente texto. Configure `ALFRED_COLAB_URL` com o endereço HTTPS do túnel terminado em `/v1` e `ALFRED_COLAB_KEY` com a chave da API. Quando a sessão ou o túnel mudar, atualize o `alfred.conf` e reinicie o Alfred. |
-| `colibri:<model-id>`, ex. `colibri:qwen3-coder-30b` | o `coli serve` do [Colibri](https://github.com/JustVugg/colibri) nesta máquina (`ALFRED_COLIBRI_URL`, padrão `http://127.0.0.1:8000/v1`), sem chave. O nome tem que ser o `--model-id` com que o serve subiu |
+| `openrouter:<nome>`, ex. `openrouter:anthropic/claude-sonnet-5.5` | OpenRouter, com a `ARAUTO_OPENROUTER_KEY` |
+| `notholy:<nome>`, ex. `notholy:notholy-wisp` | NotHoly (`api.notholy.com`), com a `ARAUTO_NOTHOLY_KEY` |
+| `nvidia:<dono/nome>`, ex. `nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b` | NVIDIA NIM (`integrate.api.nvidia.com`), com a `ARAUTO_NVIDIA_KEY`. A lista: `curl -s https://integrate.api.nvidia.com/v1/models` |
+| `colab:qwen3-14b` | Qwen3-14B no Colab, somente texto. Configure `ARAUTO_COLAB_URL` com o endereço HTTPS do túnel terminado em `/v1` e `ARAUTO_COLAB_KEY` com a chave da API. Quando a sessão ou o túnel mudar, atualize o `arauto.conf` e reinicie o Arauto. |
+| `colibri:<model-id>`, ex. `colibri:qwen3-coder-30b` | o `coli serve` do [Colibri](https://github.com/JustVugg/colibri) nesta máquina (`ARAUTO_COLIBRI_URL`, padrão `http://127.0.0.1:8000/v1`), sem chave. O nome tem que ser o `--model-id` com que o serve subiu |
 
 `GET /v1/models` lista o que os CLIs e o Ollama desta máquina têm disponível
 (os modelos das APIs por chave não são listados: seria uma chamada de rede a
@@ -199,12 +199,12 @@ cada consulta).
 ### Chaves de API
 
 Quem não tem (ou não quer usar) o login de um CLI pode pôr a chave de API no
-`alfred.conf`:
+`arauto.conf`:
 
 ```ini
-ALFRED_ANTHROPIC_KEY=sk-ant-…
-ALFRED_OPENAI_KEY=sk-…
-ALFRED_OPENROUTER_KEY=sk-or-…
+ARAUTO_ANTHROPIC_KEY=sk-ant-…
+ARAUTO_OPENAI_KEY=sk-…
+ARAUTO_OPENROUTER_KEY=sk-or-…
 ```
 
 Reinicie (`./iniciar.sh parar && ./iniciar.sh fundo`). Para **Claude e GPT o
@@ -214,7 +214,7 @@ do pedido:
 | `api` | Claude (`sonnet`, `claude-…`) | GPT (`GPT-6.2-Sol`, `gpt-…`) |
 |---|---|---|
 | ausente ou `false` (o padrão) | Claude Code (`claude -p`), com o login | Codex (`codex exec`), com o login |
-| `true` | API da Anthropic, com a `ALFRED_ANTHROPIC_KEY` | API da OpenAI, com a `ALFRED_OPENAI_KEY` |
+| `true` | API da Anthropic, com a `ARAUTO_ANTHROPIC_KEY` | API da OpenAI, com a `ARAUTO_OPENAI_KEY` |
 
 ```bash
 # pelo CLI (como sempre)
@@ -239,7 +239,7 @@ curl -s localhost:8765/v1/chat/completions -d '{"model":"openrouter:anthropic/cl
 - `ollama:…`, `openrouter:…`, `notholy:…` e `nvidia:…` ignoram o campo: o primeiro é sempre
   local, os outros são sempre por chave.
 - Na NotHoly o esforço é `off`, `low`, `high` ou `max`, e cada modelo aceita só
-  alguns (`curl -s https://api.notholy.com/v1/models`). O `ALFRED_ESFORCO` do
+  alguns (`curl -s https://api.notholy.com/v1/models`). O `ARAUTO_ESFORCO` do
   servidor não vale lá: sem `effort` no pedido, o modelo usa o padrão dele.
 - Na NVIDIA também: o `effort` do pedido vai como `reasoning_effort`, sem
   checagem local (cada modelo aceita os seus níveis), e o padrão do servidor não vai.
@@ -247,8 +247,8 @@ curl -s localhost:8765/v1/chat/completions -d '{"model":"openrouter:anthropic/cl
   `reasoning_effort` e tem que ser um dos níveis do `coli serve`: `none`, `off`,
   `minimal`, `low`, `medium`, `high` ou `xhigh`.
 - Para inverter o padrão do servidor (Claude e GPT pela API quando o pedido não
-  diz nada), use `ALFRED_API=1`; um pedido com `"api": false` volta ao CLI.
-- A resposta diz por onde foi em `alfred.provedor`: `claude`/`codex` (CLI) ou
+  diz nada), use `ARAUTO_API=1`; um pedido com `"api": false` volta ao CLI.
+- A resposta diz por onde foi em `arauto.provedor`: `claude`/`codex` (CLI) ou
   `anthropic`/`openai`/`openrouter`/`notholy`/`nvidia`/`colibri`/`colab` (API).
 
 O que vale nesses três caminhos:
@@ -261,7 +261,7 @@ O que vale nesses três caminhos:
   `max` e `ultra` viram `xhigh`. Um modelo que não aceita esforço responde com
   o erro da própria API.
 - `max_tokens` (ou `max_completion_tokens`) do pedido é repassado. Na Anthropic
-  ele é obrigatório: sem o campo, vale o `ALFRED_MAX_TOKENS` (16000). Resposta
+  ele é obrigatório: sem o campo, vale o `ARAUTO_MAX_TOKENS` (16000). Resposta
   cortada no teto sai com `finish_reason: "length"`.
 - Custo: o OpenRouter informa o valor da chamada e ele entra em `custo_usd`; a
   Anthropic e a OpenAI não informam, então sai 0 (os tokens vêm no `usage`).
@@ -269,19 +269,19 @@ O que vale nesses três caminhos:
 
 **O cuidado com a chave:**
 
-- Ela entra **só pelo `alfred.conf` ou pelo ambiente**. Não existe flag, porque
+- Ela entra **só pelo `arauto.conf` ou pelo ambiente**. Não existe flag, porque
   argv é público na máquina inteira (`ps`), e nenhum pedido HTTP consegue
   informar ou trocar chave ou endereço.
-- O `iniciar.sh` deixa o `alfred.conf` em `0600`, e ele está fora do git.
-- Ao subir, o alfred **tira as chaves do ambiente**: o `claude`, o `codex` e o
+- O `iniciar.sh` deixa o `arauto.conf` em `0600`, e ele está fora do git.
+- Ao subir, o arauto **tira as chaves do ambiente**: o `claude`, o `codex` e o
   `ffmpeg` que ele abre não as herdam.
 - A chave não aparece no log, no `/healthz` (que só diz **se** há chave, em
   `chaves_api`), nas mensagens de erro (é trocada por `***` se a API a devolver)
   nem no histórico.
 - Ela só viaja para o endereço configurado, por HTTPS com o certificado
-  conferido. Um `ALFRED_*_URL` sem HTTPS fora do `127.0.0.1` gera um aviso no log.
+  conferido. Um `ARAUTO_*_URL` sem HTTPS fora do `127.0.0.1` gera um aviso no log.
 - Com chave configurada, **quem alcança a porta gasta o seu saldo**: vale em
-  dobro a regra de ficar no `127.0.0.1` ou configurar o `ALFRED_TOKEN`.
+  dobro a regra de ficar no `127.0.0.1` ou configurar o `ARAUTO_TOKEN`.
 
 ### Ollama
 
@@ -341,7 +341,7 @@ recusado (400), de propósito.
 
 Como funciona: a mensagem vai ao `claude -p` pelo stdin em `stream-json` (o formato
 do SDK), **sem ligar ferramenta nenhuma** — o modelo vê a imagem sem poder ler o
-disco. O vídeo vira `ALFRED_QUADROS_VIDEO` quadros espaçados (padrão 8), em ordem,
+disco. O vídeo vira `ARAUTO_QUADROS_VIDEO` quadros espaçados (padrão 8), em ordem,
 cada um com o instante; foto acima de ~3,5 MB ou em formato que o Claude não lê
 (HEIC, BMP…) é convertida em JPEG. As duas coisas usam o `ffmpeg`. O `/healthz`
 diz o que a ponte aceita em `midia`.
@@ -353,8 +353,8 @@ rota, quem pediu, provedor, modelo, prompt de sistema, o que entrou (foto e víd
 viram só a marca `{"type": …, "omitido": true}`), resposta ou erro, custo, tokens,
 duração. Nada sai da máquina. `"historico": false` no pedido não grava aquela chamada.
 
-**Conversa:** mande `"conversa_id"` (um id seu, ou `"nova"` para o alfred inventar
-um — ele volta em `alfred.conversa_id`) e **só a mensagem nova**. O alfred põe na
+**Conversa:** mande `"conversa_id"` (um id seu, ou `"nova"` para o arauto inventar
+um — ele volta em `arauto.conversa_id`) e **só a mensagem nova**. O arauto põe na
 frente o que já foi dito, e grava pergunta e resposta quando a chamada dá certo
 (falha não entra na conversa). Vale no `/run` também.
 
@@ -372,7 +372,7 @@ curl -s localhost:8765/v1/chat/completions -d '{"conversa_id":"<id>","messages":
 | `GET /v1/exportar` | tudo, num JSON só |
 
 Essas rotas só abrem **a partir desta máquina** (127.0.0.1) quando não há token;
-com `ALFRED_TOKEN`, pedem o token. Para levar o histórico embora:
+com `ARAUTO_TOKEN`, pedem o token. Para levar o histórico embora:
 `./iniciar.sh exportar historico.json` (o arquivo sai `0600`).
 
 ## Segurança: o que um pedido não consegue
@@ -385,14 +385,14 @@ por `--permissao`); `disallowed_tools` só **tira** ferramentas da lista liberad
 `DELETE /jobs/<id>` (com o token, se houver) cancela um ticket e encerra a IA que
 estava trabalhando nele.
 
-**A porta é uma chave de execução.** Quem consegue fazer POST no alfred usa as
+**A porta é uma chave de execução.** Quem consegue fazer POST no arauto usa as
 suas IAs com a sua conta pagando. Fique no `127.0.0.1`; se precisar escutar em
-outro endereço (uma rede Docker, a rede local), configure o `ALFRED_TOKEN`.
+outro endereço (uma rede Docker, a rede local), configure o `ARAUTO_TOKEN`.
 
 ## Testes
 
 ```bash
-python3 teste_alfred.py
+python3 teste_arauto.py
 ```
 
 Nenhum teste gasta IA de verdade: o `claude`, o `codex`, o Ollama e as APIs por
@@ -401,7 +401,7 @@ histórico vai para uma pasta temporária.
 
 ## Referência detalhada
 
-O alfred nasceu como a ponte entre o `analista` e o CLI do Claude Code; as
+O arauto nasceu como a ponte entre o `analista` e o CLI do Claude Code; as
 seções abaixo explicam as decisões de projeto e os detalhes de cada recurso.
 
 ### A ponte do analista
@@ -412,23 +412,23 @@ descreve o corpo que sai e o caminho onde ler o texto que volta. O Claude Code
 escreve a resposta no stdout. Este programa é o que falta no meio.
 
 ```
-ctfmotor -ia ──▶ analista ──POST /v1/chat/completions──▶ alfred ──claude -p──▶ Claude Code
+ctfmotor -ia ──▶ analista ──POST /v1/chat/completions──▶ arauto ──claude -p──▶ Claude Code
                           ◀── choices.0.message.content ──       ◀── {"result": …} ──
 ```
 
 Sem ele, `ctfmotor -ia` sobe, chama o analista, e o analista morre em
 `connection refused` — o padrão de fábrica dele aponta para
-`http://127.0.0.1:8765/v1/chat/completions`, que é exatamente o que o alfred
+`http://127.0.0.1:8765/v1/chat/completions`, que é exatamente o que o arauto
 serve. Por isso **não há nada para configurar**: suba a ponte e o modo IA passa
 a funcionar.
 
 ### Uso direto
 
 ```bash
-./alfred.py                              # 127.0.0.1:8765, sem ferramenta, modo plan
-./alfred.py -m sonnet                    # modelo mais barato para as tarefas de julgamento
-./alfred.py -m claude-fable-5-1 -e max   # Fable 5.1 pensando o máximo
-./alfred.py -n 4                         # 4 chamadas ao claude em paralelo (padrão: 2)
+./arauto.py                              # 127.0.0.1:8765, sem ferramenta, modo plan
+./arauto.py -m sonnet                    # modelo mais barato para as tarefas de julgamento
+./arauto.py -m claude-fable-5-1 -e max   # Fable 5.1 pensando o máximo
+./arauto.py -n 4                         # 4 chamadas ao claude em paralelo (padrão: 2)
 curl -s localhost:8765/healthz           # está no ar? quanto já gastou?
 ```
 
@@ -450,8 +450,8 @@ O analista traz dois backends de fábrica, e a ponte serve os dois:
 
 | rota | backend do analista | resposta |
 |---|---|---|
-| `POST /v1/chat/completions` | `alfred` (padrão) | compatível com OpenAI — `choices.0.message.content` |
-| `POST /run` | `alfred-run` (legado) | `{"ok":true,"result":"…","raw":{…}}` |
+| `POST /v1/chat/completions` | `arauto` (padrão) | compatível com OpenAI — `choices.0.message.content` |
+| `POST /run` | `arauto-run` (legado) | `{"ok":true,"result":"…","raw":{…}}` |
 | `GET /jobs/<id>` | — | consulta um ticket (ver *Agendamento*) |
 | `GET /healthz` | — | estado, versão do CLI, chamadas, falhas, custo acumulado, tickets |
 | `GET /v1/models` | — | lista, para clientes que perguntam antes |
@@ -502,7 +502,7 @@ alias entrega **a última versão daquela família**. Para fixar uma versão —
 diferença entre "o Fable de hoje" e "este Fable" —, use o nome inteiro:
 
 ```bash
-./alfred.py -m claude-fable-5-1 -e max
+./arauto.py -m claude-fable-5-1 -e max
 ```
 
 `--esforco` é quanto o modelo pensa antes de responder: `low`, `medium`, `high`,
@@ -539,15 +539,15 @@ resposta decide o próximo passo, não em tudo.
 --dir ''                cwd do claude; vazio = um temporário só dele
 --token ''              exige Authorization: Bearer <token>
 --ollama URL            API do Ollama (padrão: http://127.0.0.1:11434)
---anthropic-url URL     API da Anthropic (a chave: ALFRED_ANTHROPIC_KEY, só pelo ambiente)
---openai-url URL        API da OpenAI (a chave: ALFRED_OPENAI_KEY)
---openrouter-url URL    API do OpenRouter (a chave: ALFRED_OPENROUTER_KEY)
---notholy-url URL       API da NotHoly (a chave: ALFRED_NOTHOLY_KEY)
---nvidia-url URL        API da NVIDIA (a chave: ALFRED_NVIDIA_KEY)
---colibri-url URL       coli serve local (padrão http://127.0.0.1:8000/v1; chave opcional: ALFRED_COLIBRI_KEY)
+--anthropic-url URL     API da Anthropic (a chave: ARAUTO_ANTHROPIC_KEY, só pelo ambiente)
+--openai-url URL        API da OpenAI (a chave: ARAUTO_OPENAI_KEY)
+--openrouter-url URL    API do OpenRouter (a chave: ARAUTO_OPENROUTER_KEY)
+--notholy-url URL       API da NotHoly (a chave: ARAUTO_NOTHOLY_KEY)
+--nvidia-url URL        API da NVIDIA (a chave: ARAUTO_NVIDIA_KEY)
+--colibri-url URL       coli serve local (padrão http://127.0.0.1:8000/v1; chave opcional: ARAUTO_COLIBRI_KEY)
 --api                   Claude e GPT pela API quando o pedido não traz o campo api
 --max-tokens 16000      teto da resposta na API da Anthropic sem max_tokens no pedido
---db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/alfred/alfred.db)
+--db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/arauto/arauto.db)
 --sem-historico         não grava nada no histórico
 --exportar ARQUIVO      escreve o histórico em JSON (- = tela) e sai
 -v, --verboso           loga o argv de cada chamada
@@ -556,7 +556,7 @@ resposta decide o próximo passo, não em tudo.
 O prazo vale da **chegada** da chamada até a resposta, fila incluída: com `-n 2`,
 a terceira pergunta simultânea não ganha um prazo novo ao pegar vaga, ela herda o
 que sobrou. Isso é o que mantém a promessa que o analista precisa — ele desiste em
-240s (o teto por pergunta do `servir`) e o alfred tem de responder antes disso. Se
+240s (o teto por pergunta do `servir`) e o arauto tem de responder antes disso. Se
 a fila comeu quase tudo, a chamada é recusada na hora (`fila cheia`) em vez de
 subir um Claude Code que só terminaria depois de o cliente ir embora. E se o
 cliente fecha a conexão enquanto a chamada espera vaga, ela é largada ali: nenhum
@@ -571,13 +571,13 @@ trabalho jogado fora justamente no ponto mais caro da corrida.
 
 Mande `"agendar": true` no corpo. Aí passam a existir **dois relógios**: o prazo
 de RESPOSTA (`-t`, quanto a requisição HTTP espera) e o prazo de TRABALHO
-(`--job-teto`, ou `job_seconds` no corpo). Estourado o primeiro, o alfred
+(`--job-teto`, ou `job_seconds` no corpo). Estourado o primeiro, o arauto
 devolve `202` com um ticket e o `claude` **segue trabalhando**:
 
 ```bash
 curl -s -d '{"agendar":true,"messages":[{"role":"user","content":"…"}]}' \
      localhost:8765/v1/chat/completions
-# {"id":"a1b2…","object":"alfred.job","status":"executando","consultar_em":"/jobs/a1b2…"}
+# {"id":"a1b2…","object":"arauto.job","status":"executando","consultar_em":"/jobs/a1b2…"}
 
 curl -s localhost:8765/jobs/a1b2…     # 202 enquanto executa
 # {"id":"a1b2…","status":"executando","decorrido_ms":48120}
@@ -595,7 +595,7 @@ Detalhes que importam no consumo:
   chamou `/v1/chat/completions` lê `choices.0.message.content`. O corpo é o
   mesmo que a chamada síncrona teria devolvido.
 - Ler o ticket **não o consome**: ele fica `--job-ttl` (900s) depois de pronto.
-- Os tickets vivem **só na memória**. Alfred que reinicia perde os tickets, e
+- Os tickets vivem **só na memória**. Arauto que reinicia perde os tickets, e
   isso é honesto: o `claude` que os produzia morreu junto. `GET` de um ticket que
   sumiu devolve 404 dizendo isso.
 - Quem espera do outro lado é o analista, pelo bloco `agendamento` do backend —
@@ -616,5 +616,5 @@ US$ 0,07 e 62 segundos. Uma corrida com `-ia` faz dezenas dessas — o
 `/healthz` acumula o total, e o log do servidor mostra o custo linha a linha:
 
 ```
-[alfred] /v1/chat/completions 61.8s  US$ 0.0722  in=5216 out=1103 turnos=1  ok
+[arauto] /v1/chat/completions 61.8s  US$ 0.0722  in=5216 out=1103 turnos=1  ok
 ```

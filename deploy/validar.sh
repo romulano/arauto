@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prova que o alfred do servidor responde e que só a rede ia_local fala com ele.
+# Prova que o arauto do servidor responde e que só a rede ia_local fala com ele.
 #
 #   SERVIDOR=root@host deploy/validar.sh
 #
@@ -27,15 +27,15 @@ falhas=0
 ok()   { echo "  ok    $*"; }
 erro() { echo "  FALHA $*"; falhas=$((falhas + 1)); }
 
-IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "ia_local").IPAddress}}' alfred)
+IP=$(docker inspect -f '{{(index .NetworkSettings.Networks "ia_local").IPAddress}}' arauto)
 GW=$(docker network inspect -f '{{range .IPAM.Config}}{{.Gateway}}{{end}}' ia_local)
 PUB=$(ip -4 -o addr show eth0 | awk '{print $4}' | cut -d/ -f1)
 
-# Cliente de teste: a própria imagem do alfred (tem python), sem privilégio.
+# Cliente de teste: a própria imagem do arauto (tem python), sem privilégio.
 # Imprime "<código http> <corpo>" ou "sem-conexao <motivo>".
 sonda() { # $1 = rede ("host" vale), $2 = url, $3 = GET | POST | POST-token, $4 = prazo
-  docker run --rm --network "$1" --env-file /opt/alfred/.env --cap-drop ALL \
-    --security-opt no-new-privileges --entrypoint python3 alfred:local -c '
+  docker run --rm --network "$1" --env-file /opt/arauto/.env --cap-drop ALL \
+    --security-opt no-new-privileges --entrypoint python3 arauto:local -c '
 import json, os, sys, urllib.error, urllib.request
 url, modo, prazo = sys.argv[1], sys.argv[2], int(sys.argv[3])
 corpo, cab = None, {}
@@ -43,7 +43,7 @@ if modo != "GET":
     corpo = json.dumps({"messages": [{"role": "user", "content": "Responda apenas com a palavra: pong"}]}).encode()
     cab["Content-Type"] = "application/json"
     if modo == "POST-token":
-        cab["Authorization"] = "Bearer " + os.environ["ALFRED_TOKEN"]
+        cab["Authorization"] = "Bearer " + os.environ["ARAUTO_TOKEN"]
 try:
     r = urllib.request.urlopen(urllib.request.Request(url, data=corpo, headers=cab), timeout=prazo)
     print(r.status, r.read().decode()[:400])
@@ -69,19 +69,19 @@ host_bloqueado() { # $1 = url
 }
 
 echo "== o container"
-estado=$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' alfred)
-[ "$estado" = running/healthy ] && ok "alfred $estado" || erro "alfred $estado"
-redes=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' alfred)
+estado=$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' arauto)
+[ "$estado" = running/healthy ] && ok "arauto $estado" || erro "arauto $estado"
+redes=$(docker inspect -f '{{range $k, $v := .NetworkSettings.Networks}}{{$k}} {{end}}' arauto)
 [ "$redes" = "ia_local " ] && ok "só na rede ia_local ($IP)" || erro "redes: $redes"
-[ -z "$(docker port alfred)" ] && ok "nenhuma porta publicada no host" || erro "portas publicadas: $(docker port alfred)"
+[ -z "$(docker port arauto)" ] && ok "nenhuma porta publicada no host" || erro "portas publicadas: $(docker port arauto)"
 ss -Htln | grep -q ':8765\b' && erro "algo escuta 8765 no host" || ok "nada escuta 8765 no host"
 interno=$(docker network inspect -f '{{.Internal}}' ia_local)
 echo "  info  ia_local: bridge br-ia_local, internal=$interno (precisa sair para a API do Claude)"
 
 echo "== de um container NA rede ia_local (deve funcionar)"
-espera_codigo 200 "GET  http://alfred:8765/healthz" ia_local http://alfred:8765/healthz GET
-espera_codigo 401 "POST sem token" ia_local http://alfred:8765/v1/chat/completions POST
-espera_codigo 200 "POST com token (IA de verdade)" ia_local http://alfred:8765/v1/chat/completions POST-token 180
+espera_codigo 200 "GET  http://arauto:8765/healthz" ia_local http://arauto:8765/healthz GET
+espera_codigo 401 "POST sem token" ia_local http://arauto:8765/v1/chat/completions POST
+espera_codigo 200 "POST com token (IA de verdade)" ia_local http://arauto:8765/v1/chat/completions POST-token 180
 
 echo "== do host / IP da máquina (deve falhar)"
 host_bloqueado "http://$IP:8765/healthz"
@@ -89,12 +89,12 @@ host_bloqueado "http://$GW:8765/healthz"
 host_bloqueado "http://$PUB:8765/healthz"
 host_bloqueado "http://127.0.0.1:8765/healthz"
 bloqueado "container network_mode=host → $IP:8765" host "http://$IP:8765/healthz" GET
-ping -c1 -W2 "$IP" >/dev/null 2>&1 && erro "host pinga o alfred" || ok "host → ping $IP → bloqueado"
+ping -c1 -W2 "$IP" >/dev/null 2>&1 && erro "host pinga o arauto" || ok "host → ping $IP → bloqueado"
 
 echo "== de containers em OUTRAS redes (deve falhar)"
 bloqueado "rede bridge → $IP:8765" bridge "http://$IP:8765/healthz" GET
 bloqueado "rede web → $IP:8765" web "http://$IP:8765/healthz" GET
-bloqueado "rede web → alfred:8765 (nome)" web "http://alfred:8765/healthz" GET
+bloqueado "rede web → arauto:8765 (nome)" web "http://arauto:8765/healthz" GET
 
 echo
 [ "$falhas" = 0 ] && echo "servidor: tudo certo" || echo "servidor: $falhas falha(s)"

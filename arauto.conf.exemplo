@@ -1,6 +1,6 @@
-# Configuração do alfred. O iniciar.sh copia este arquivo para alfred.conf na
-# primeira vez; edite o alfred.conf. Variáveis já definidas no ambiente vencem
-# o arquivo (ex.: ALFRED_MODELO=opus ./iniciar.sh).
+# Configuração do arauto. O iniciar.sh copia este arquivo para arauto.conf na
+# primeira vez; edite o arauto.conf. Variáveis já definidas no ambiente vencem
+# o arquivo (ex.: ARAUTO_MODELO=opus ./iniciar.sh).
 
 # Modelo padrão: opus, sonnet, haiku ou um nome completo (claude-opus-5-5,
 # claude-sonnet-5-5, claude-haiku-5-5, claude-fable-5-1) vão ao Claude Code;
@@ -9,47 +9,47 @@
 # openrouter:<nome> vai ao OpenRouter, notholy:<nome> à NotHoly e
 # nvidia:<dono/nome> à NVIDIA, com a chave configurada mais abaixo.
 # Vazio = o padrão do CLI. Um cliente pode pedir outro modelo no campo "model".
-ALFRED_MODELO=sonnet
+ARAUTO_MODELO=sonnet
 
 # Quanto o modelo pensa: low, medium, high, xhigh, max. Vazio = padrão do CLI.
 # O cliente pode pedir outro por chamada (campo "reasoning_effort").
-ALFRED_ESFORCO=
+ARAUTO_ESFORCO=
 
 # Onde escutar, separado por vírgula. O padrão é só esta máquina:
 #   127.0.0.1:8765    qualquer programa local
 # Para servir um app em Docker, some o gateway da rede dele, por exemplo
-#   ALFRED_ADDR=127.0.0.1:8765,172.31.87.1:8765
-# (o alfred espera sozinho o endereço existir) — e configure o ALFRED_TOKEN.
-ALFRED_ADDR=127.0.0.1:8765
+#   ARAUTO_ADDR=127.0.0.1:8765,172.31.87.1:8765
+# (o arauto espera sozinho o endereço existir) — e configure o ARAUTO_TOKEN.
+ARAUTO_ADDR=127.0.0.1:8765
 
 # Chamadas ao claude ao mesmo tempo.
-ALFRED_PARALELAS=2
+ARAUTO_PARALELAS=2
 
 # Token opcional: com ele, todo POST precisa de "Authorization: Bearer <token>".
 # O analista não manda token; se ligar, configure o cabeçalho nele também.
-ALFRED_TOKEN=
+ARAUTO_TOKEN=
 
 # Caminho do CLI do Claude Code (vazio = "claude" do PATH).
-ALFRED_CLAUDE=
+ARAUTO_CLAUDE=
 
 # Caminho do CLI do Codex, usado quando o modelo é GPT-… (vazio = "codex" do
 # PATH ou o que o app do Codex instala em ~/.codex/packages/…/current/codex).
-ALFRED_CODEX=
+ARAUTO_CODEX=
 
 # Fotos e vídeos. Vídeo vira N quadros (o cliente pode pedir outro número com
 # "video_quadros"); foto grande ou em formato que o Claude não lê é convertida.
 # As duas coisas usam o ffmpeg (vazio = "ffmpeg" do PATH).
-ALFRED_FFMPEG=
-ALFRED_QUADROS_VIDEO=8
+ARAUTO_FFMPEG=
+ARAUTO_QUADROS_VIDEO=8
 # Teto de um pedido em MB, contando fotos e vídeos em base64.
-ALFRED_MAX_CORPO_MB=64
+ARAUTO_MAX_CORPO_MB=64
 
 # Quanto um pedido longo (que virou ticket) pode rodar, em segundos (padrão 1800).
-ALFRED_JOB_TETO=1800
+ARAUTO_JOB_TETO=1800
 
 # Ollama: o modelo "ollama:<nome>" (ex.: ollama:qwen3-coder:30b) vai direto à
 # API dele, sem abrir processo. Vazio = http://127.0.0.1:11434.
-ALFRED_OLLAMA=
+ARAUTO_OLLAMA=
 
 # Chaves de API (opcionais): para usar a API do provedor em vez do login de um
 # CLI. Para Claude e GPT o modelo é o mesmo, e o pedido escolhe com o campo "api":
@@ -60,36 +60,36 @@ ALFRED_OLLAMA=
 # openrouter:<nome>, notholy:<nome> (ex.: notholy:notholy-wisp) ou
 # nvidia:<dono/nome> (ex.: nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b).
 # A chave fica só aqui (este arquivo é 0600 e está fora do git): não há flag
-# para ela, e o alfred a tira do ambiente antes de abrir qualquer processo.
-ALFRED_ANTHROPIC_KEY=
-ALFRED_OPENAI_KEY=
-ALFRED_OPENROUTER_KEY=
-ALFRED_NOTHOLY_KEY=
+# para ela, e o arauto a tira do ambiente antes de abrir qualquer processo.
+ARAUTO_ANTHROPIC_KEY=
+ARAUTO_OPENAI_KEY=
+ARAUTO_OPENROUTER_KEY=
+ARAUTO_NOTHOLY_KEY=
 # chave nvapi-… de build.nvidia.com/settings/api-keys
-ALFRED_NVIDIA_KEY=
+ARAUTO_NVIDIA_KEY=
 # colibri:<model-id> vai ao `coli serve` local, sem chave; só preencha se o
 # serve subiu com --api-key.
-ALFRED_COLIBRI_KEY=
+ARAUTO_COLIBRI_KEY=
 # 1 = Claude e GPT vão pela API quando o pedido não traz "api" (padrão: 0, o CLI).
-ALFRED_API=0
+ARAUTO_API=0
 # Endereço de cada API (vazio = o oficial). Só mude para um proxy seu.
-ALFRED_ANTHROPIC_URL=
-ALFRED_OPENAI_URL=
-ALFRED_OPENROUTER_URL=
-ALFRED_NOTHOLY_URL=
-ALFRED_NVIDIA_URL=
+ARAUTO_ANTHROPIC_URL=
+ARAUTO_OPENAI_URL=
+ARAUTO_OPENROUTER_URL=
+ARAUTO_NOTHOLY_URL=
+ARAUTO_NVIDIA_URL=
 # vazio = http://127.0.0.1:8000/v1 (o coli serve padrão)
-ALFRED_COLIBRI_URL=
+ARAUTO_COLIBRI_URL=
 # Teto de tokens da resposta na API da Anthropic, quando o pedido não traz
 # max_tokens (vazio = 16000).
-ALFRED_MAX_TOKENS=
+ARAUTO_MAX_TOKENS=
 
 # Histórico: toda pergunta e resposta fica num SQLite só seu (permissão 600).
-# Vazio = ~/.local/share/alfred/alfred.db. ALFRED_HISTORICO=0 desliga.
+# Vazio = ~/.local/share/arauto/arauto.db. ARAUTO_HISTORICO=0 desliga.
 # Para levar tudo embora: ./iniciar.sh exportar historico.json
-ALFRED_DB=
-ALFRED_HISTORICO=1
+ARAUTO_DB=
+ARAUTO_HISTORICO=1
 
 # Qwen3-14B no Colab (modelo colab:qwen3-14b). Use a URL HTTPS com /v1.
-ALFRED_COLAB_URL=
-ALFRED_COLAB_KEY=
+ARAUTO_COLAB_URL=
+ARAUTO_COLAB_KEY=

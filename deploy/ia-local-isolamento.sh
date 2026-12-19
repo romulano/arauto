@@ -10,7 +10,7 @@
 #
 # O que continua valendo: tráfego entre containers da ia_local (não passa pelo
 # roteamento do host) e as respostas de conexões que os containers abriram para
-# fora (o alfred precisa sair para a API do Claude).
+# fora (o arauto precisa sair para a API do Claude).
 #
 #   FORWARD (DOCKER-USER): o que é roteado para dentro da bridge
 #   OUTPUT:                o que o próprio host tenta abrir lá dentro

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# alfred — a ponte entre o analista e o CLI do Claude Code.
+# arauto — a ponte entre o analista e o CLI do Claude Code.
 #
 # O analista (programas/analista) sabe falar com "qualquer IA que fale HTTP+JSON":
 # o config descreve o corpo que sai e o caminho onde ler o texto que volta. O
@@ -8,13 +8,13 @@
 # servidor local que recebe o POST do analista, roda `claude -p`, e devolve a
 # resposta no formato que o config já espera.
 #
-#   analista ──POST /v1/chat/completions──▶ alfred ──claude -p──▶ Claude Code
+#   analista ──POST /v1/chat/completions──▶ arauto ──claude -p──▶ Claude Code
 #            ◀── choices.0.message.content ──        ◀── {"result": …} ──
 #
 # Dois caminhos, porque o analista traz dois backends de fábrica (config.go):
 #
-#   /v1/chat/completions   compatível com OpenAI — o padrão, backend `alfred`
-#   /run                   o legado, backend `alfred-run`: {"ok":…,"result":…}
+#   /v1/chat/completions   compatível com OpenAI — o padrão, backend `arauto`
+#   /run                   o legado, backend `arauto-run`: {"ok":…,"result":…}
 #
 # Três decisões que não são detalhe:
 #
@@ -37,7 +37,7 @@
 #     quando o orçamento estoura, e um `claude` órfão continuaria pensando (e
 #     cobrando) por minutos depois que ninguém mais espera a resposta. Cada
 #     processo sobe em sessão própria e é morto pelo grupo — ele e os filhos.
-"""alfred — ponte HTTP local entre o analista e o CLI do Claude Code."""
+"""arauto — ponte HTTP local entre o analista e o CLI do Claude Code."""
 
 import argparse
 import base64
@@ -155,7 +155,7 @@ def modelo_ollama(modelo):
 
 
 # Provedores por CHAVE DE API: em vez do login de um CLI, a chamada vai direto à
-# API HTTP do provedor, com a chave que o operador pôs no alfred.conf.
+# API HTTP do provedor, com a chave que o operador pôs no arauto.conf.
 #
 # Para Claude e GPT o MODELO é o mesmo nos dois caminhos, e quem escolhe é o
 # campo `api` do pedido: ausente ou false (o padrão) = o CLI, com o login dele;
@@ -163,32 +163,32 @@ def modelo_ollama(modelo):
 # basta o prefixo `openrouter:`; a NotHoly e a NVIDIA, idem, com `notholy:` e
 # `nvidia:`.
 #
-# A chave só entra pelo ambiente (o alfred.conf, que o iniciar.sh carrega):
+# A chave só entra pelo ambiente (o arauto.conf, que o iniciar.sh carrega):
 # nunca por flag, porque argv é público na máquina inteira (`ps`), e nunca pelo
 # pedido HTTP. O endereço também é só do operador: o pedido não escolhe o host
 # para onde a chave viaja.
 PROVEDORES_API = {
     "colab": {"nome": "Colab", "prefixos": ("colab:",),
-              "env": "ALFRED_COLAB_KEY", "url": ""},
+              "env": "ARAUTO_COLAB_KEY", "url": ""},
     "anthropic": {"nome": "Anthropic", "prefixos": (),
-                  "env": "ALFRED_ANTHROPIC_KEY", "url": "https://api.anthropic.com"},
+                  "env": "ARAUTO_ANTHROPIC_KEY", "url": "https://api.anthropic.com"},
     "openai": {"nome": "OpenAI", "prefixos": (),
-               "env": "ALFRED_OPENAI_KEY", "url": "https://api.openai.com/v1"},
+               "env": "ARAUTO_OPENAI_KEY", "url": "https://api.openai.com/v1"},
     "openrouter": {"nome": "OpenRouter", "prefixos": ("openrouter:",),
-                   "env": "ALFRED_OPENROUTER_KEY", "url": "https://openrouter.ai/api/v1"},
+                   "env": "ARAUTO_OPENROUTER_KEY", "url": "https://openrouter.ai/api/v1"},
     # Compatível com a OpenAI (/chat/completions, Authorization: Bearer nh_live_…)
     "notholy": {"nome": "NotHoly", "prefixos": ("notholy:",),
-                "env": "ALFRED_NOTHOLY_KEY", "url": "https://api.notholy.com/v1"},
+                "env": "ARAUTO_NOTHOLY_KEY", "url": "https://api.notholy.com/v1"},
     # NVIDIA NIM (build.nvidia.com), compatível com a OpenAI. O nome do modelo
     # leva o dono: nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b
     "nvidia": {"nome": "NVIDIA", "prefixos": ("nvidia:",),
-               "env": "ALFRED_NVIDIA_KEY", "url": "https://integrate.api.nvidia.com/v1"},
+               "env": "ARAUTO_NVIDIA_KEY", "url": "https://integrate.api.nvidia.com/v1"},
     # Colibri (JustVugg/colibri) rodando nesta máquina: `coli serve`, compatível
     # com a OpenAI. Local, então a chave é opcional (só se o serve subiu com
     # --api-key). O nome depois do prefixo tem que ser o --model-id do serve:
     # colibri:qwen3-coder-30b
     "colibri": {"nome": "Colibri", "prefixos": ("colibri:",), "sem_chave": True,
-                "env": "ALFRED_COLIBRI_KEY", "url": "http://127.0.0.1:8000/v1"},
+                "env": "ARAUTO_COLIBRI_KEY", "url": "http://127.0.0.1:8000/v1"},
 }
 # Os níveis que o `coli serve` aceita em reasoning_effort (o resto é 400)
 ESFORCOS_COLIBRI = ("none", "off", "minimal", "low", "medium", "high", "xhigh")
@@ -427,7 +427,7 @@ class Trabalho:
     com o trabalho jogado fora justamente quando era mais caro.
 
     O ticket resolve sem esticar requisição nenhuma: passou do prazo de
-    RESPOSTA, o alfred devolve um `id` e o `claude` segue trabalhando até o
+    RESPOSTA, o arauto devolve um `id` e o `claude` segue trabalhando até o
     prazo de TRABALHO. O cliente volta em `GET /jobs/<id>` quando quiser.
     """
 
@@ -458,13 +458,13 @@ class Trabalho:
 
 # ------------------------------------------------------------------ memória
 
-# Tudo o que o alfred fez nesta máquina, para este usuário, num SQLite local.
+# Tudo o que o arauto fez nesta máquina, para este usuário, num SQLite local.
 # Nada sai daqui: o arquivo é do dono (0600, pasta 0700), e exportar é uma
 # decisão dele (`./iniciar.sh exportar`). Duas tabelas de trabalho:
 #
 #   chamadas   uma linha por pergunta: quem pediu, a que modelo, o que entrou
 #              (sem os bytes de foto e vídeo), o que saiu, custo, tokens, tempo
-#   mensagens  as conversas com `conversa_id`, que o alfred devolve ao modelo
+#   mensagens  as conversas com `conversa_id`, que o arauto devolve ao modelo
 #              na pergunta seguinte — o cliente manda só a mensagem nova
 ESQUEMA = """
 CREATE TABLE IF NOT EXISTS conversas (
@@ -511,7 +511,7 @@ RE_CONVERSA = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 def caminho_db_padrao():
     base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "alfred", "alfred.db")
+    return os.path.join(base, "arauto", "arauto.db")
 
 
 class Memoria:
@@ -650,7 +650,7 @@ class Memoria:
             por_conversa.setdefault(d.pop("conversa_id"), []).append(d)
         for c in conversas:
             c["mensagens"] = por_conversa.get(c["id"], [])
-        return {"formato": "alfred-historico", "versao": 1, "alfred": VERSAO,
+        return {"formato": "arauto-historico", "versao": 1, "arauto": VERSAO,
                 "exportado_em": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
                 "conversas": conversas, "chamadas": chamadas}
 
@@ -682,13 +682,13 @@ class Ponte:
         self.custo = 0.0
         self.inicio = time.time()
         # Um diretório vazio e só nosso: é o cwd de todo `claude` que subir
-        # daqui. Rodar no diretório de onde o alfred foi lançado faria o Claude
+        # daqui. Rodar no diretório de onde o arauto foi lançado faria o Claude
         # Code descobrir CLAUDE.md, .claude/ e o git dali — contexto que ninguém
         # pediu, em toda chamada, pago por token.
-        self.dir = cfg.dir or tempfile.mkdtemp(prefix="alfred-")
+        self.dir = cfg.dir or tempfile.mkdtemp(prefix="arauto-")
         os.makedirs(self.dir, exist_ok=True)
         self.dir_proprio = not cfg.dir
-        # Trabalhos promovidos a ticket. Só na memória: um alfred que reinicia
+        # Trabalhos promovidos a ticket. Só na memória: um arauto que reinicia
         # perde os tickets, e isso é honesto — o `claude` que os produzia morreu
         # junto. Fingir persistência devolveria ticket para trabalho que não
         # existe mais, que é pior que o cliente redescobrir na hora.
@@ -929,7 +929,7 @@ class Ponte:
             p = subprocess.run([self.cfg.ffmpeg, "-hide_banner", *argv], input=entrada,
                                capture_output=True, timeout=timeout)
         except FileNotFoundError:
-            raise ErroMidia(f"este alfred não achou o ffmpeg em {self.cfg.ffmpeg!r} "
+            raise ErroMidia(f"este arauto não achou o ffmpeg em {self.cfg.ffmpeg!r} "
                             "(instale ou aponte --ffmpeg)") from None
         except subprocess.TimeoutExpired:
             raise ErroMidia("o ffmpeg passou do tempo lendo a mídia") from None
@@ -1041,7 +1041,7 @@ class Ponte:
             r = Resultado()
             r.erro = (f"nome de modelo inválido para a API da {PROVEDORES_API[api]['nome']}: {modelo!r}"
                       if modelo.strip() else
-                      "com api: true é preciso dizer o modelo (no campo model ou no ALFRED_MODELO)")
+                      "com api: true é preciso dizer o modelo (no campo model ou no ARAUTO_MODELO)")
             return r
         ollama = "" if api else modelo_ollama(modelo)
         if not api and modelo.strip().lower().startswith(PREFIXO_OLLAMA) and not ollama:
@@ -1359,12 +1359,12 @@ class Ponte:
         nome = p["nome"]
         chave = (getattr(self.cfg, "chaves", None) or {}).get(api) or ""
         if not chave and not p.get("sem_chave"):
-            r.erro = (f"falta a chave de API da {nome}: configure {p['env']} no alfred.conf "
-                      "(ou no ambiente) e reinicie o alfred")
+            r.erro = (f"falta a chave de API da {nome}: configure {p['env']} no arauto.conf "
+                      "(ou no ambiente) e reinicie o arauto")
             return
         base = (getattr(self.cfg, f"{api}_url", "") or p["url"]).rstrip("/")
         if api == "colab" and not url_colab_valida(base):
-            r.erro = "configure ALFRED_COLAB_URL com a URL HTTPS terminada em /v1"
+            r.erro = "configure ARAUTO_COLAB_URL com a URL HTTPS terminada em /v1"
             return
         if api == "anthropic":
             # Os blocos de mídia já nascem no formato da Anthropic
@@ -1489,7 +1489,7 @@ class Ponte:
         r.limite_turnos = cortada
         if not texto.strip():
             r.erro = (f"{nome}: a resposta bateu no teto de tokens antes de sair qualquer texto "
-                      "(suba o max_tokens do pedido ou o ALFRED_MAX_TOKENS, ou baixe o esforço)"
+                      "(suba o max_tokens do pedido ou o ARAUTO_MAX_TOKENS, ou baixe o esforço)"
                       if cortada else f"a API da {nome} respondeu sem texto nenhum")
             return
         r.ok, r.texto = True, texto
@@ -1504,7 +1504,7 @@ class Ponte:
         se não vale mais a pena subir o `claude`.
 
         A espera é fatiada porque o cliente pode desistir enquanto a chamada
-        está na fila — e era aí que o alfred ficava cego: o vigia só nascia
+        está na fila — e era aí que o arauto ficava cego: o vigia só nascia
         dentro de `rodar`, então uma chamada engavetada subia um Claude Code
         pago para um socket que já tinha fechado.
         """
@@ -1742,7 +1742,7 @@ class Handler(BaseHTTPRequestHandler):
     # reaproveita a conexão, e fechar a cada resposta custaria um handshake por
     # pergunta numa corrida que faz dezenas delas.
     protocol_version = "HTTP/1.1"
-    server_version = f"alfred/{VERSAO}"
+    server_version = f"arauto/{VERSAO}"
     ponte = None
     cfg = None
     # Ligado por chat() quando o pedido traz `tools` de function-calling (formato
@@ -1820,7 +1820,7 @@ class Handler(BaseHTTPRequestHandler):
             historico = p.memoria.resumo() if p.memoria is not None else None
             with p.lock:
                 self.responder(200, {
-                    "ok": True, "servico": "alfred", "versao": VERSAO,
+                    "ok": True, "servico": "arauto", "versao": VERSAO,
                     "claude": claude, "codex": codex, "ollama": ollama,
                     # só SE há chave — a chave em si nunca sai daqui
                     "chaves_api": {a: bool((getattr(self.cfg, "chaves", None) or {}).get(a))
@@ -1847,7 +1847,7 @@ class Handler(BaseHTTPRequestHandler):
         if rota == "/v1/models":
             agora = int(time.time())
             self.responder(200, {"object": "list", "data": [
-                {"id": m, "object": "model", "created": agora, "owned_by": "alfred"}
+                {"id": m, "object": "model", "created": agora, "owned_by": "arauto"}
                 for m in ("claude-code", "opus", "sonnet", "haiku")
             ] + [{"id": m, "object": "model", "created": agora, "owned_by": "codex"}
                  for m in self.ponte.modelos_codex()]
@@ -1877,11 +1877,11 @@ class Handler(BaseHTTPRequestHandler):
             return
         t = self.ponte.buscar_job(rota.rsplit("/", 1)[-1])
         if t is None:
-            self.erro(404, "ticket não existe (expirou, ou o alfred reiniciou)", tipo="not_found")
+            self.erro(404, "ticket não existe (expirou, ou o arauto reiniciou)", tipo="not_found")
             return
         t.cancelado.set()
         log(f"ticket {t.id} cancelado pelo cliente")
-        self.responder(200, {"id": t.id, "object": "alfred.job", "status": "cancelado"})
+        self.responder(200, {"id": t.id, "object": "arauto.job", "status": "cancelado"})
 
     def do_POST(self):
         if not self.autorizado():
@@ -1894,7 +1894,7 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.erro(404, f"rota {rota} não existe (tente /v1/chat/completions ou /run)")
 
-    # O caminho padrão do analista (backend `alfred`): formato OpenAI na ida e
+    # O caminho padrão do analista (backend `arauto`): formato OpenAI na ida e
     # na volta. É o que não muda — o contrato do /run já mudou uma vez, e o
     # efeito de errar o campo não é um erro na largada, é o analista dizendo
     # "campo não existe" no meio de uma corrida com a chamada já paga.
@@ -1964,7 +1964,7 @@ class Handler(BaseHTTPRequestHandler):
                             for m in msgs if isinstance(m, dict) and m.get("role") != "system"],
                            info))
 
-    # O caminho legado (backend `alfred-run`): {"ok":…, "result":…}, com o erro
+    # O caminho legado (backend `arauto-run`): {"ok":…, "result":…}, com o erro
     # em `raw.stderr` porque é ali que o config do analista o procura.
     def run(self):
         req = self.corpo()
@@ -2006,7 +2006,7 @@ class Handler(BaseHTTPRequestHandler):
     # ------------------------------------------------------------- memória
 
     def conversa_de(self, req):
-        """(conversa_id, ok). `"nova"` pede ao alfred que invente um id; sem o
+        """(conversa_id, ok). `"nova"` pede ao arauto que invente um id; sem o
         campo, a pergunta é avulsa (como sempre foi), mas entra no histórico."""
         v = req.get("conversa_id") or req.get("conversation_id")
         if v is None or v == "":
@@ -2018,7 +2018,7 @@ class Handler(BaseHTTPRequestHandler):
             self.erro(400, "conversa_id inválido: até 64 caracteres entre letras, números, ponto, hífen e _")
             return "", False
         if self.ponte.memoria is None:
-            self.erro(400, "conversa_id precisa do histórico, e este alfred subiu com --sem-historico")
+            self.erro(400, "conversa_id precisa do histórico, e este arauto subiu com --sem-historico")
             return "", False
         return v, True
 
@@ -2031,12 +2031,12 @@ class Handler(BaseHTTPRequestHandler):
     def historico_liberado(self):
         """Ler ou apagar o histórico: com token, quem tem o token; sem token,
         só esta máquina (127.0.0.1). Sem esta regra, qualquer container da rede
-        Docker em que o alfred escuta leria todas as conversas do dono."""
+        Docker em que o arauto escuta leria todas as conversas do dono."""
         if self.cfg.token:
             return self.autorizado()
         if self.client_address[0] in ("127.0.0.1", "::1"):
             return True
-        self.erro(403, "o histórico só abre a partir desta máquina; para ler de fora, configure ALFRED_TOKEN",
+        self.erro(403, "o histórico só abre a partir desta máquina; para ler de fora, configure ARAUTO_TOKEN",
                   tipo="permission_error")
         return False
 
@@ -2060,7 +2060,7 @@ class Handler(BaseHTTPRequestHandler):
         if metodo == "DELETE":
             if rota.startswith("/v1/conversas/") and ident:
                 if m.apagar_conversa(ident):
-                    self.responder(200, {"id": ident, "object": "alfred.conversa", "apagada": True})
+                    self.responder(200, {"id": ident, "object": "arauto.conversa", "apagada": True})
                 else:
                     self.erro(404, f"conversa {ident} não existe", tipo="not_found")
             else:
@@ -2180,7 +2180,7 @@ class Handler(BaseHTTPRequestHandler):
                 "finish_reason": fim,
             }],
             "usage": uso,
-            "alfred": {"dur_ms": r.dur_ms, "custo_usd": r.custo,
+            "arauto": {"dur_ms": r.dur_ms, "custo_usd": r.custo,
                        "turnos": r.turnos, "sessao": r.sessao, "provedor": r.provedor,
                        "chamada_id": r.chamada_id, "conversa_id": r.conversa_id or None},
         }
@@ -2195,7 +2195,7 @@ class Handler(BaseHTTPRequestHandler):
         """
         return {
             "id": t.id,
-            "object": "alfred.job",
+            "object": "arauto.job",
             "status": "executando",
             "rota": t.rota,
             "decorrido_ms": t.decorrido_ms(),
@@ -2206,7 +2206,7 @@ class Handler(BaseHTTPRequestHandler):
     def job(self, ident):
         t = self.ponte.buscar_job(ident)
         if t is None:
-            self.erro(404, f"ticket {ident} não existe (expirou, ou o alfred reiniciou)",
+            self.erro(404, f"ticket {ident} não existe (expirou, ou o arauto reiniciou)",
                       tipo="not_found")
             return
         if not t.pronto.is_set():
@@ -2484,7 +2484,7 @@ def separar_com_ferramentas(msgs):
 def mensagens_nativas(msgs):
     """A conversa no formato OpenAI para mandar como está a uma API compatível,
     no function-calling nativo: só os campos que a API entende (role, content,
-    tool_calls, tool_call_id, name), sem o que for do alfred."""
+    tool_calls, tool_call_id, name), sem o que for do arauto."""
     saida = []
     for m in msgs:
         if not isinstance(m, dict):
@@ -2563,7 +2563,7 @@ def primeiras_linhas(s, n=3):
 
 
 def log(*a):
-    print("[alfred]", *a, file=sys.stderr, flush=True)
+    print("[arauto]", *a, file=sys.stderr, flush=True)
 
 
 # ------------------------------------------------------------------- main
@@ -2571,48 +2571,48 @@ def log(*a):
 
 def flags(argv=None):
     p = argparse.ArgumentParser(
-        prog="alfred",
+        prog="arauto",
         description="Ponte HTTP local entre o analista (ctfmotor) e o CLI do Claude Code.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""exemplos:
-  alfred.py                       # 127.0.0.1:8765, sem ferramenta, modo plan
-  alfred.py -m sonnet -n 4        # modelo mais barato, 4 chamadas em paralelo
-  alfred.py -m claude-fable-5-1 -e max           # Fable 5.1 pensando o máximo
-  alfred.py -m gpt-6.2-sol -e high               # padrão no Codex (GPT-6.2-Sol)
-  alfred.py -m openrouter:meta/llama-4           # padrão pela chave do OpenRouter (ALFRED_OPENROUTER_KEY)
-  alfred.py -m notholy:notholy-wisp              # padrão pela chave da NotHoly (ALFRED_NOTHOLY_KEY)
-  alfred.py -m nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b  # pela chave da NVIDIA (ALFRED_NVIDIA_KEY)
-  alfred.py --addr 127.0.0.1:8765,172.31.87.1:8765  # também na rede Docker do Treino IA
-  alfred.py --ferramentas Read,Grep --turnos 4   # deixa o Claude ler arquivos
+  arauto.py                       # 127.0.0.1:8765, sem ferramenta, modo plan
+  arauto.py -m sonnet -n 4        # modelo mais barato, 4 chamadas em paralelo
+  arauto.py -m claude-fable-5-1 -e max           # Fable 5.1 pensando o máximo
+  arauto.py -m gpt-6.2-sol -e high               # padrão no Codex (GPT-6.2-Sol)
+  arauto.py -m openrouter:meta/llama-4           # padrão pela chave do OpenRouter (ARAUTO_OPENROUTER_KEY)
+  arauto.py -m notholy:notholy-wisp              # padrão pela chave da NotHoly (ARAUTO_NOTHOLY_KEY)
+  arauto.py -m nvidia:nvidia/nemotron-3.5-super-vl-120b-a12b  # pela chave da NVIDIA (ARAUTO_NVIDIA_KEY)
+  arauto.py --addr 127.0.0.1:8765,172.31.87.1:8765  # também na rede Docker do Treino IA
+  arauto.py --ferramentas Read,Grep --turnos 4   # deixa o Claude ler arquivos
   curl -s localhost:8765/healthz  # está no ar?
 
 o analista fala com ele sem configurar nada: o padrão de fábrica dele já é
 http://127.0.0.1:8765/v1/chat/completions.""")
-    p.add_argument("--addr", default=os.getenv("ALFRED_ADDR", "127.0.0.1:8765"),
+    p.add_argument("--addr", default=os.getenv("ARAUTO_ADDR", "127.0.0.1:8765"),
                    help="endereço de escuta; vários separados por vírgula, ex.: "
                         "127.0.0.1:8765,172.31.87.1:8765 (padrão: 127.0.0.1:8765)")
-    p.add_argument("--claude", default=os.getenv("ALFRED_CLAUDE", "claude"),
+    p.add_argument("--claude", default=os.getenv("ARAUTO_CLAUDE", "claude"),
                    help="caminho do CLI do Claude Code")
-    p.add_argument("--codex", default=os.getenv("ALFRED_CODEX") or codex_padrao(),
+    p.add_argument("--codex", default=os.getenv("ARAUTO_CODEX") or codex_padrao(),
                    help="caminho do CLI do Codex, usado quando o modelo é GPT-… "
                         "(padrão: codex do PATH ou ~/.codex/packages/…/current/codex)")
-    p.add_argument("-m", "--modelo", default=os.getenv("ALFRED_MODELO", ""),
+    p.add_argument("-m", "--modelo", default=os.getenv("ARAUTO_MODELO", ""),
                    help="modelo: opus, sonnet, haiku… vão ao Claude Code; gpt-6.2-sol, "
                         "GPT-6.2-Astra… (ou codex:<slug>) vão ao Codex; vazio = o padrão do CLI")
-    p.add_argument("-e", "--esforco", default=os.getenv("ALFRED_ESFORCO", ""),
+    p.add_argument("-e", "--esforco", default=os.getenv("ARAUTO_ESFORCO", ""),
                    choices=["", *ESFORCOS],
                    help="quanto o modelo pensa antes de responder (low…max); vazio = o padrão do CLI")
-    p.add_argument("-n", "--paralelas", type=int, default=int(os.getenv("ALFRED_PARALELAS", "2")),
+    p.add_argument("-n", "--paralelas", type=int, default=int(os.getenv("ARAUTO_PARALELAS", "2")),
                    help="chamadas simultâneas ao claude (padrão: 2)")
     p.add_argument("-t", "--timeout", type=int, default=240,
                    help="prazo padrão de uma chamada, em segundos (padrão: 240)")
     p.add_argument("--timeout-max", type=int, default=900,
                    help="teto do prazo que o cliente pode pedir (padrão: 900)")
-    p.add_argument("--medias", default=os.getenv("ALFRED_MEDIAS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "progresso.json"),
-                   help="arquivo com a média de tamanho e tempo das chamadas, para estimar o %% (padrão: progresso.json ao lado do alfred.py)")
-    p.add_argument("--job-teto", type=int, default=int(os.getenv("ALFRED_JOB_TETO", "1800")),
+    p.add_argument("--medias", default=os.getenv("ARAUTO_MEDIAS") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "progresso.json"),
+                   help="arquivo com a média de tamanho e tempo das chamadas, para estimar o %% (padrão: progresso.json ao lado do arauto.py)")
+    p.add_argument("--job-teto", type=int, default=int(os.getenv("ARAUTO_JOB_TETO", "1800")),
                    help="quanto um trabalho promovido a ticket pode rodar, em segundos "
-                        "(padrão: 1800, ou ALFRED_JOB_TETO; a forja do ctfmotor pede 30min)")
+                        "(padrão: 1800, ou ARAUTO_JOB_TETO; a forja do ctfmotor pede 30min)")
     p.add_argument("--job-ttl", type=int, default=900,
                    help="quanto um ticket pronto fica guardado esperando ser lido (padrão: 900s)")
     p.add_argument("--jobs-max", type=int, default=64,
@@ -2626,36 +2626,36 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="ferramentas liberadas (ex.: Read,Grep ou 'default'); vazio = nenhuma")
     p.add_argument("--dir", default="",
                    help="diretório de trabalho do claude; vazio = um temporário só dele")
-    p.add_argument("--token", default=os.getenv("ALFRED_TOKEN", ""),
+    p.add_argument("--token", default=os.getenv("ARAUTO_TOKEN", ""),
                    help="exige Authorization: Bearer <token> nos POSTs")
-    p.add_argument("--ffmpeg", default=os.getenv("ALFRED_FFMPEG", "ffmpeg"),
+    p.add_argument("--ffmpeg", default=os.getenv("ARAUTO_FFMPEG", "ffmpeg"),
                    help="caminho do ffmpeg, usado para vídeo e para reduzir fotos grandes")
-    p.add_argument("--quadros-video", type=int, default=int(os.getenv("ALFRED_QUADROS_VIDEO", "8")),
+    p.add_argument("--quadros-video", type=int, default=int(os.getenv("ARAUTO_QUADROS_VIDEO", "8")),
                    help="quantos quadros tirar de cada vídeo (padrão: 8; o cliente pode pedir com video_quadros)")
-    p.add_argument("--max-corpo-mb", type=int, default=int(os.getenv("ALFRED_MAX_CORPO_MB", "64")),
+    p.add_argument("--max-corpo-mb", type=int, default=int(os.getenv("ARAUTO_MAX_CORPO_MB", "64")),
                    help="teto de um pedido, em MB, contando fotos e vídeos em base64 (padrão: 64)")
-    p.add_argument("--ollama", default=os.getenv("ALFRED_OLLAMA") or "http://127.0.0.1:11434",
+    p.add_argument("--ollama", default=os.getenv("ARAUTO_OLLAMA") or "http://127.0.0.1:11434",
                    help="endereço da API do Ollama, para os modelos ollama:<nome> (padrão: http://127.0.0.1:11434)")
     for api, prov in PROVEDORES_API.items():
-        p.add_argument(f"--{api}-url", default=os.getenv(f"ALFRED_{api.upper()}_URL") or prov["url"],
+        p.add_argument(f"--{api}-url", default=os.getenv(f"ARAUTO_{api.upper()}_URL") or prov["url"],
                        help=f"endereço da API da {prov['nome']} (padrão: {prov['url']}); "
                             f"a chave vem de {prov['env']}, só pelo ambiente")
     p.add_argument("--api", action="store_true",
-                   default=os.getenv("ALFRED_API", "").strip().lower() in ("1", "sim", "true", "on"),
+                   default=os.getenv("ARAUTO_API", "").strip().lower() in ("1", "sim", "true", "on"),
                    help="Claude e GPT vão pela API (com a chave) quando o pedido não diz; o padrão é "
                         "o CLI, e o pedido escolhe por chamada com o campo api (true/false)")
-    p.add_argument("--max-tokens", type=int, default=int(os.getenv("ALFRED_MAX_TOKENS") or 16000),
+    p.add_argument("--max-tokens", type=int, default=int(os.getenv("ARAUTO_MAX_TOKENS") or 16000),
                    help="teto de tokens da resposta nas chamadas pela API da Anthropic, quando o "
                         "pedido não traz max_tokens (padrão: 16000)")
-    p.add_argument("--db", default=os.getenv("ALFRED_DB") or caminho_db_padrao(),
-                   help="o SQLite do histórico (padrão: ~/.local/share/alfred/alfred.db)")
+    p.add_argument("--db", default=os.getenv("ARAUTO_DB") or caminho_db_padrao(),
+                   help="o SQLite do histórico (padrão: ~/.local/share/arauto/arauto.db)")
     p.add_argument("--sem-historico", action="store_true",
-                   default=os.getenv("ALFRED_HISTORICO", "1").strip().lower() in ("0", "nao", "não", "false", "off"),
+                   default=os.getenv("ARAUTO_HISTORICO", "1").strip().lower() in ("0", "nao", "não", "false", "off"),
                    help="não grava nada no histórico (e recusa conversa_id)")
     p.add_argument("--exportar", metavar="ARQUIVO",
                    help="escreve o histórico inteiro em JSON (- = saída padrão) e sai, sem subir o servidor")
     p.add_argument("-v", "--verboso", action="store_true", help="loga o argv de cada chamada")
-    p.add_argument("-V", "--version", action="version", version=f"alfred {VERSAO}")
+    p.add_argument("-V", "--version", action="version", version=f"arauto {VERSAO}")
     cfg = p.parse_args(argv)
     # Chave não tem flag de propósito: argv é público na máquina inteira (`ps`)
     cfg.chaves = chaves_do_ambiente()
@@ -2740,11 +2740,11 @@ def main(argv=None, parar=None):
     for host, porta in enderecos:
         try:
             servidores.append(abrir(host, porta))
-            log(f"alfred {VERSAO} no ar em http://{host}:{porta}  (claude: {versao}; codex: {versao_codex})")
+            log(f"arauto {VERSAO} no ar em http://{host}:{porta}  (claude: {versao}; codex: {versao_codex})")
         except OSError as e:
             if e.errno == errno.EADDRINUSE:
                 em_uso.append((host, porta))
-                log(f"!! {host}:{porta} já está em uso (outro alfred rodando?)")
+                log(f"!! {host}:{porta} já está em uso (outro arauto rodando?)")
             else:
                 pendentes.append((host, porta))
                 log(f"!! {host}:{porta} indisponível agora ({e.strerror}); "
@@ -2753,8 +2753,8 @@ def main(argv=None, parar=None):
         ponte.fechar()
         return 1
 
-    log(f"     /v1/chat/completions   compatível com OpenAI — backend `alfred` do analista")
-    log(f"     /run                   legado {{ok,result}} — backend `alfred-run`")
+    log(f"     /v1/chat/completions   compatível com OpenAI — backend `arauto` do analista")
+    log(f"     /run                   legado {{ok,result}} — backend `arauto-run`")
     log(f"     modelo={cfg.modelo or '(padrão)'} esforco={cfg.esforco or '(padrão)'} "
         f"paralelas={cfg.paralelas} "
         f"timeout={cfg.timeout}s ferramentas={cfg.ferramentas or 'nenhuma'} permissao={cfg.permissao}")
