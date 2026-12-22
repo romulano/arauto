@@ -191,6 +191,7 @@ argumentos extras vão direto ao `arauto.py` (`./iniciar.sh -e high`).
 | `ARAUTO_FFMPEG` | `ffmpeg` do PATH | caminho do ffmpeg. |
 | `ARAUTO_QUADROS_VIDEO` | `8` | quantos quadros tirar de cada vídeo. |
 | `ARAUTO_MAX_CORPO_MB` | `64` | teto de um pedido, contando fotos e vídeos em base64. |
+| `ARAUTO_FERRAMENTAS_COM_IMAGEM` | `0` | `1` mantém as ferramentas do cliente (function-calling) quando o pedido traz foto ou vídeo. Veja [Fotos e vídeos](#fotos-e-vídeos). |
 | `ARAUTO_JOB_TETO` | `1800` | quanto um trabalho que virou ticket pode rodar, em segundos. |
 
 Os comandos do dia a dia:
@@ -376,6 +377,21 @@ disco. O vídeo vira `ARAUTO_QUADROS_VIDEO` quadros espaçados (padrão 8), em o
 cada um com o instante; foto acima de ~3,5 MB ou em formato que o Claude não lê
 (HEIC, BMP…) é convertida em JPEG. As duas coisas usam o `ffmpeg`. O `/healthz`
 diz o que a ponte aceita em `midia`.
+
+**Foto com function-calling** (`tools` de função, no formato da OpenAI). De
+fábrica, quando o pedido traz foto ou vídeo, as ferramentas do cliente ficam de
+fora e o modelo só descreve o que vê. Para um agente que olha a tela e decide o
+próximo clique, ligue as duas juntas:
+
+- no pedido: `"ferramentas_com_imagem": true` (ou `false`, para desligar numa
+  chamada mesmo com o servidor ligado);
+- no servidor: `ARAUTO_FERRAMENTAS_COM_IMAGEM=1` ou `--ferramentas-com-imagem`.
+
+Ligado, a conversa vai com as mesmas marcas do function-calling em texto
+(`[user]`, `[assistant]` com o bloco ` ```tool_calls `, `[tool result for …]`) e
+cada imagem no lugar onde estava, inclusive a que uma ferramenta devolveu (um
+print de tela no `content` da mensagem `role: tool`). O modelo continua **sem
+ferramenta própria**: ele só pede, e quem executa é o cliente.
 
 ## Histórico e conversas
 
@@ -581,6 +597,7 @@ resposta decide o próximo passo, não em tudo.
 --colibri-url URL       coli serve local (padrão http://127.0.0.1:8000/v1; chave opcional: ARAUTO_COLIBRI_KEY)
 --api                   Claude e GPT pela API quando o pedido não traz o campo api
 --max-tokens 16000      teto da resposta na API da Anthropic sem max_tokens no pedido
+--ferramentas-com-imagem  com foto ou vídeo, mantém as ferramentas do cliente (o pedido escolhe com ferramentas_com_imagem)
 --db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/arauto/arauto.db)
 --sem-historico         não grava nada no histórico
 --exportar ARQUIVO      escreve o histórico em JSON (- = tela) e sai

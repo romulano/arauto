@@ -44,6 +44,12 @@ ARAUTO_QUADROS_VIDEO=8
 # Teto de um pedido em MB, contando fotos e vídeos em base64.
 ARAUTO_MAX_CORPO_MB=64
 
+# Foto ou vídeo junto com function-calling (as `tools` do cliente). 0 = a mídia
+# vai sem as ferramentas (o padrão); 1 = vão as duas, para um agente que olha a
+# tela e pede o próximo passo. O pedido escolhe por chamada com o campo
+# "ferramentas_com_imagem" (true/false).
+ARAUTO_FERRAMENTAS_COM_IMAGEM=0
+
 # Quanto um pedido longo (que virou ticket) pode rodar, em segundos (padrão 1800).
 ARAUTO_JOB_TETO=1800
 

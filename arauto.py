@@ -1232,14 +1232,14 @@ class Ponte:
                 # sem a chamada esperada — travando o planner num no-op. Como a
                 # falha é intermitente, uma nova tentativa quase sempre resolve.
                 tentativas = 0
-                while (sem_ferramentas and r.ok and not blocos and progresso is None
+                while (sem_ferramentas and r.ok and progresso is None
                        and "```tool_calls" in r.texto and extrair_tool_calls(r.texto) is None
                        and tentativas < 2 and (vivo is None or vivo())):
                     tentativas += 1
                     log(f"shim: bloco tool_calls vazio/degenerado — retentativa {tentativas}")
                     saida, erros, codigo, morto = self.rodar(argv, entrada, restante, vivo, progresso)
                     r.stdout, r.stderr, r.saida = saida, erros, codigo
-                    self.ler(r, saida, erros, codigo, morto, restante, stream=False)
+                    self.ler(r, saida, erros, codigo, morto, restante, stream=bool(blocos))
                 r.dur_ms = int((time.time() - t0) * 1000)
             if r.ok and progresso is not None:
                 self.aprender(progresso)
@@ -1921,7 +1921,8 @@ class Handler(BaseHTTPRequestHandler):
                     "custo_usd": round(p.custo, 6), "uptime_s": int(time.time() - p.inicio),
                     "tickets": len(p.jobs), "job_teto_s": self.cfg.job_teto,
                     "midia": {"imagens": True, "video": shutil.which(self.cfg.ffmpeg) is not None,
-                              "quadros_video": self.cfg.quadros_video, "max_corpo_mb": self.cfg.max_corpo_mb},
+                              "quadros_video": self.cfg.quadros_video, "max_corpo_mb": self.cfg.max_corpo_mb,
+                              "ferramentas_com_imagem": bool(getattr(self.cfg, "ferramentas_com_imagem", False))},
                 })
             return
         if rota == "/v1/usage":
@@ -2001,19 +2002,27 @@ class Handler(BaseHTTPRequestHandler):
         # vem do histórico, antes dela.
         antigas = self.ponte.memoria.historico(cid) if cid else []
         sistema, prompt = separar(antigas + msgs)
+        # Function-calling (formato OpenAI): o cliente mandou `tools` de função e
+        # espera EXECUTAR ele mesmo o que o modelo pedir. Então o modelo não pode
+        # ter ferramenta própria — ele descreve a chamada num bloco, que a
+        # resposta devolve como tool_calls. Com mídia, de fábrica, as ferramentas
+        # do cliente ficam de fora (caminho de sempre); `ferramentas_com_imagem`
+        # (no pedido, ou --ferramentas-com-imagem no servidor) junta as duas.
+        tools_fn = tools_openai(req)
+        juntar = booleano_de(req, "ferramentas_com_imagem")
+        if juntar is None:
+            juntar = getattr(self.cfg, "ferramentas_com_imagem", False)
         try:
             midia = separar_midia(antigas + msgs)
+            if midia and tools_fn and juntar:
+                midia = separar_midia_com_ferramentas(antigas + msgs)
+            elif midia:
+                tools_fn = []
             blocos, info = (self.ponte.preparar_midia(midia, int(req.get("video_quadros") or 0))
                             if midia else (None, None))
         except ErroMidia as e:
             self.erro(400, str(e))
             return
-        # Function-calling (formato OpenAI): o cliente mandou `tools` de função e
-        # espera EXECUTAR ele mesmo o que o modelo pedir. Então o modelo não pode
-        # ter ferramenta própria — ele descreve a chamada num bloco, que a
-        # resposta devolve como tool_calls. Mídia e function-calling não se
-        # misturam aqui; com mídia, segue o caminho normal.
-        tools_fn = [] if blocos else tools_openai(req)
         self.shim = bool(tools_fn)
         if self.shim:
             sis_hist, prompt = separar_com_ferramentas(antigas + msgs)
@@ -2445,16 +2454,26 @@ def esforco_de(req):
     return ""
 
 
-def api_de(req):
-    """O campo `api` do pedido: true = Claude e GPT pela API, com a chave;
-    false = pelo CLI. Ausente devolve None (vale o padrão do servidor, que de
-    fábrica é o CLI)."""
-    v = req.get("api")
+def booleano_de(req, campo):
+    """Um campo liga/desliga do pedido: true/false, 1/0, "sim"/"on"…
+    Ausente devolve None (vale o padrão do servidor)."""
+    v = req.get(campo)
     if v is None:
         return None
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "sim", "yes", "on")
     return bool(v)
+
+
+def api_de(req):
+    """O campo `api` do pedido: true = Claude e GPT pela API, com a chave;
+    false = pelo CLI. Ausente devolve None (vale o padrão do servidor, que de
+    fábrica é o CLI)."""
+    return booleano_de(req, "api")
+
+
+def ligado_no_ambiente(nome, padrao=""):
+    return os.getenv(nome, padrao).strip().lower() in ("1", "sim", "true", "on", "yes")
 
 
 def max_tokens_de(req):
@@ -2567,6 +2586,33 @@ def separar_com_ferramentas(msgs):
         if corpo:
             conversa.append(f"[{papel}]\n{corpo}")
     return "\n\n".join(sistema), "\n\n".join(conversa)
+
+
+def separar_midia_com_ferramentas(msgs):
+    """separar_com_ferramentas() para uma conversa com foto ou vídeo: as mesmas
+    marcas ([papel], ```tool_calls, [tool result]), mas em partes, para as
+    imagens ficarem onde estavam — inclusive a que uma ferramenta devolveu (um
+    print de tela, por exemplo). Sem mídia: None."""
+    conversa = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        papel = str(m.get("role") or "user")
+        if papel == "system":
+            continue
+        partes = partes_de(m.get("content"))
+        if papel == "tool":
+            nome = m.get("name") or ""
+            conversa.append([("texto", f"[tool result for {nome}]" if nome else "[tool result]"), *partes])
+            continue
+        _, bloco = separar_com_ferramentas([{**m, "content": ""}])
+        # bloco = "[papel]\n```tool_calls…```" (ou vazio, sem tool_calls)
+        chamadas = bloco.split("\n", 1)[1] if "\n" in bloco else ""
+        if partes or chamadas:
+            conversa.append([("texto", f"[{papel}]"), *partes, *([("texto", chamadas)] if chamadas else [])])
+    if not any(p[0] != "texto" for ps in conversa for p in ps):
+        return None
+    return [p for ps in conversa for p in ps]
 
 
 def mensagens_nativas(msgs):
@@ -2747,6 +2793,11 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="caminho do ffmpeg, usado para vídeo e para reduzir fotos grandes")
     p.add_argument("--quadros-video", type=int, default=int(os.getenv("ARAUTO_QUADROS_VIDEO", "8")),
                    help="quantos quadros tirar de cada vídeo (padrão: 8; o cliente pode pedir com video_quadros)")
+    p.add_argument("--ferramentas-com-imagem", action="store_true",
+                   default=ligado_no_ambiente("ARAUTO_FERRAMENTAS_COM_IMAGEM"),
+                   help="com foto ou vídeo no pedido, mantém as ferramentas (function-calling) do "
+                        "cliente; desligado (o padrão), a mídia vai sem ferramentas. O pedido escolhe "
+                        "por chamada com o campo ferramentas_com_imagem (true/false)")
     p.add_argument("--max-corpo-mb", type=int, default=int(os.getenv("ARAUTO_MAX_CORPO_MB", "64")),
                    help="teto de um pedido, em MB, contando fotos e vídeos em base64 (padrão: 64)")
     p.add_argument("--ollama", default=os.getenv("ARAUTO_OLLAMA") or "http://127.0.0.1:11434",

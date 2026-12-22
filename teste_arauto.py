@@ -58,10 +58,14 @@ if "--input-format" in argv and argv[argv.index("--input-format") + 1] == "strea
     blocos = json.loads(entrada.strip().splitlines()[0])["message"]["content"]
     n = sum(1 for b in blocos if b.get("type") == "image")
     textos = " | ".join(b["text"] for b in blocos if b.get("type") == "text")
+    resultado = f"IMAGENS={n} TEXTO={textos[:300]}"
+    if modo == "ferramenta":
+        # pede uma ferramenta do cliente, no protocolo do shim
+        resultado = "```tool_calls\n" + json.dumps([{"name": "clicar", "arguments": {"imagens": n}}]) + "\n```"
     print(json.dumps({"type": "system", "subtype": "init"}))
     print(json.dumps({"type": "assistant", "message": {}}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                      "result": f"IMAGENS={n} TEXTO={textos[:300]}", "num_turns": 1,
+                      "result": resultado, "num_turns": 1,
                       "total_cost_usd": 0.001, "usage": {"input_tokens": 5, "output_tokens": 2}}))
     sys.exit(0)
 if "--include-partial-messages" in argv:
@@ -686,6 +690,80 @@ class Midia(Base):
         _, doc = self.get("/healthz")
         self.assertTrue(doc["midia"]["imagens"])
         self.assertIn("quadros_video", doc["midia"])
+
+
+class MidiaComFerramentas(Base):
+    """Foto e function-calling juntos: desligado de fábrica (a foto vai sem as
+    ferramentas do cliente, como sempre foi); o servidor ou o pedido ligam."""
+
+    TOOLS = [{"type": "function", "function": {
+        "name": "clicar", "description": "clica num ponto da tela",
+        "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}}}}]
+
+    def pedido(self, **extra):
+        return {"tools": self.TOOLS, "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "onde clico?"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}],
+                **extra}
+
+    def test_desligado_a_foto_vai_sem_as_ferramentas(self):
+        self.sobe(modo="ferramenta")
+        codigo, doc = self.post("/v1/chat/completions", self.pedido())
+        self.assertEqual(codigo, 200, doc)
+        self.assertNotIn("clicar", self.chamada()["sistema"] or "")
+        escolha = doc["choices"][0]
+        self.assertEqual(escolha["finish_reason"], "stop", "sem o shim, o bloco é só texto")
+
+    def test_ligado_no_pedido_a_foto_e_as_ferramentas_vao_juntas(self):
+        self.sobe(modo="ferramenta")
+        codigo, doc = self.post("/v1/chat/completions", self.pedido(ferramentas_com_imagem=True))
+        self.assertEqual(codigo, 200, doc)
+        c = self.chamada()
+        self.assertIn("clicar", c["sistema"])
+        argv = c["argv"]
+        self.assertEqual(argv[argv.index("--tools") + 1], "", "o modelo não ganha ferramenta própria")
+        self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
+        blocos = json.loads(c["stdin"])["message"]["content"]
+        # as mesmas marcas de papel do shim em texto
+        self.assertEqual([b.get("text", "<imagem>") for b in blocos], ["[user]", "onde clico?", "<imagem>"])
+        escolha = doc["choices"][0]
+        self.assertEqual(escolha["finish_reason"], "tool_calls")
+        chamada = escolha["message"]["tool_calls"][0]["function"]
+        self.assertEqual(chamada["name"], "clicar")
+        self.assertEqual(json.loads(chamada["arguments"]), {"imagens": 1})
+
+    def test_servidor_liga_e_o_pedido_desliga(self):
+        self.sobe("--ferramentas-com-imagem", modo="ferramenta")
+        _, doc = self.post("/v1/chat/completions", self.pedido())
+        self.assertEqual(doc["choices"][0]["finish_reason"], "tool_calls")
+        _, doc = self.post("/v1/chat/completions", self.pedido(ferramentas_com_imagem=False))
+        self.assertEqual(doc["choices"][0]["finish_reason"], "stop")
+
+    def test_print_devolvido_pela_ferramenta_fica_no_lugar(self):
+        self.sobe()
+        codigo, doc = self.post("/v1/chat/completions", {
+            "tools": self.TOOLS, "ferramentas_com_imagem": True, "messages": [
+                {"role": "user", "content": "abra o menu"},
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": "print", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_1", "name": "print", "content": [
+                    {"type": "text", "text": "a tela agora:"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}]})
+        self.assertEqual(codigo, 200, doc)
+        blocos = json.loads(self.chamada()["stdin"])["message"]["content"]
+        ordem = [b["text"] if b["type"] == "text" else "<imagem>" for b in blocos]
+        self.assertEqual(ordem[:3], ["[user]", "abra o menu", "[assistant]"])
+        self.assertTrue(ordem[3].startswith("```tool_calls") and '"print"' in ordem[3], ordem[3])
+        self.assertEqual(ordem[4:], ["[tool result for print]", "a tela agora:", "<imagem>"])
+
+    def test_sem_foto_nada_muda(self):
+        self.sobe()
+        self.post("/v1/chat/completions", {"tools": self.TOOLS, "ferramentas_com_imagem": True,
+                                           "messages": [{"role": "user", "content": "oi"}]})
+        c = self.chamada()
+        self.assertNotIn("--input-format", c["argv"])
+        self.assertIn("clicar", c["sistema"])
 
 
 class Cancelamento(Base):
