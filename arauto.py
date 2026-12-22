@@ -64,6 +64,68 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSAO = "1.3"
 
+# Windows. Três coisas mudam lá, e só lá:
+#
+#  - O `claude` e o `codex` que o npm instala são `claude.cmd`/`codex.cmd`. O
+#    Popen não os acha pelo nome curto (só completa `.exe`): o caminho sai do
+#    `shutil.which`, que conhece o PATHEXT.
+#  - Um `.cmd` só abre pelo cmd.exe, que lê a linha de comando de novo — e ali
+#    `&`, `|`, `<`, `>`, `^` fora de aspas e `%` em qualquer lugar são comando,
+#    não texto. O prompt não passa por lá (vai pelo stdin), mas o nome do modelo
+#    vem do pedido: `sonnet" & calc & "` viraria um programa aberto na máquina.
+#    Antes de abrir um `.cmd`, a linha é lida como o cmd.exe a leria, e qualquer
+#    um desses caracteres recusa a chamada.
+#  - Não há grupo de processos POSIX: quem leva a árvore inteira (o cmd.exe do
+#    `.cmd`, o node e o que ele abriu) é o `taskkill /T`.
+WINDOWS = os.name == "nt"
+SEM_JANELA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def executavel(cli):
+    """O arquivo que o sistema abriria para `cli` (no Windows, com o .exe/.cmd
+    do PATHEXT). Sem achar, o próprio nome — e o Popen diz que não existe."""
+    return shutil.which(cli) or cli
+
+
+def precisa_de_cmd(caminho):
+    return WINDOWS and caminho.lower().endswith((".cmd", ".bat"))
+
+
+def linha_segura_para_cmd(argv):
+    """A linha que o cmd.exe vai ler não tem nada que ele interprete? Ele troca
+    de "dentro/fora de aspas" a cada `"` (sem escape), expande `%…%` e `!…!` em
+    qualquer lugar e trata `& | < > ^` como comando fora das aspas."""
+    linha = subprocess.list2cmdline(argv)
+    if any(c in linha for c in "%!\r\n\x00"):
+        return False
+    dentro = False
+    for c in linha:
+        if c == '"':
+            dentro = not dentro
+        elif not dentro and c in "&|<>^":
+            return False
+    return True
+
+
+class RecusaCmd(Exception):
+    """Um argumento que o cmd.exe leria como comando: a chamada não sobe."""
+
+
+def preparar_argv(argv):
+    """O argv pronto para o Popen: o executável resolvido e, no Windows, a
+    conferência da linha quando ele é um `.cmd`."""
+    argv = [executavel(argv[0]), *argv[1:]]
+    if precisa_de_cmd(argv[0]) and not linha_segura_para_cmd(argv):
+        raise RecusaCmd("recusei abrir o CLI: o pedido traz um caractere que o cmd.exe do Windows "
+                        "leria como comando (& | < > ^ % ! ou aspas); confira o nome do modelo")
+    return argv
+
+
+def opcoes_de_processo():
+    """Sessão própria no POSIX (o grupo é morto de uma vez); no Windows, sem
+    janela de console piscando para cada chamada."""
+    return {"creationflags": SEM_JANELA} if WINDOWS else {"start_new_session": True}
+
 # O corpo de uma requisição do analista é grande — o contexto do mundo somado
 # aos achados chega a dezenas de KB — mas não é ilimitado: o `max_prompt_chars`
 # dele corta em 60 mil caracteres antes de sair. Oito MiB é folga de sobra e
@@ -256,9 +318,10 @@ def ler_uso(claude, ttl=USO_TTL_S):
         if _uso["doc"] is not None and time.time() - _uso["t"] < ttl:
             return dict(_uso["doc"], cache=True)
         p = subprocess.run(
-            [claude, "-p", "/usage", "--output-format", "json", "--no-session-persistence",
-             "--strict-mcp-config", "--setting-sources", "", "--tools", ""],
-            capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+            preparar_argv([claude, "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+                           "--strict-mcp-config", "--setting-sources", "", "--tools", ""]),
+            capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+            creationflags=SEM_JANELA)
         try:
             texto = str(json.loads(p.stdout).get("result") or "")
         except ValueError:
@@ -748,7 +811,8 @@ class Ponte:
     @staticmethod
     def versao_de(cli):
         try:
-            p = subprocess.run([cli, "--version"], capture_output=True, text=True, timeout=20)
+            p = subprocess.run(preparar_argv([cli, "--version"]), capture_output=True, text=True, timeout=20,
+                               stdin=subprocess.DEVNULL, creationflags=SEM_JANELA)
             return p.stdout.strip() or p.stderr.strip()
         except Exception as e:  # noqa: BLE001 — qualquer falha aqui é "não achei o CLI"
             return f"indisponível: {e}"
@@ -927,7 +991,7 @@ class Ponte:
         """Roda o ffmpeg e devolve (stdout, stderr). Sem ffmpeg, ErroMidia."""
         try:
             p = subprocess.run([self.cfg.ffmpeg, "-hide_banner", *argv], input=entrada,
-                               capture_output=True, timeout=timeout)
+                               capture_output=True, timeout=timeout, creationflags=SEM_JANELA)
         except FileNotFoundError:
             raise ErroMidia(f"este arauto não achou o ffmpeg em {self.cfg.ffmpeg!r} "
                             "(instale ou aponte --ffmpeg)") from None
@@ -1181,6 +1245,9 @@ class Ponte:
                       if codex else
                       f"o CLI do Claude Code não está em {cfg.claude!r} — "
                       "instale-o ou aponte --claude para o caminho certo")
+        except RecusaCmd as e:
+            r.dur_ms = int((time.time() - t0) * 1000)
+            r.erro = str(e)
         except Exception as e:  # noqa: BLE001
             r.dur_ms = int((time.time() - t0) * 1000)
             r.erro = f"{type(e).__name__}: {e}"
@@ -1314,6 +1381,10 @@ class Ponte:
         th = threading.Thread(target=pedir, daemon=True)
         th.start()
         fim = time.time() + timeout
+        # O socket tem o mesmo prazo: às vezes ele estoura antes desta volta
+        # olhar o relógio (no Windows, quase sempre). É o prazo da chamada do
+        # mesmo jeito, e tem de dizer isso, não "TimeoutError: timed out".
+        estourou = f"a chamada passou de {timeout:.0f}s e foi encerrada"
         morto = ""
         while th.is_alive():
             th.join(0.5)
@@ -1322,7 +1393,7 @@ class Ponte:
             if vivo is not None and not vivo():
                 morto = "o cliente desistiu da chamada antes da resposta"
             elif time.time() > fim:
-                morto = f"a chamada passou de {timeout:.0f}s e foi encerrada"
+                morto = estourou
             if morto:
                 for c in conns:
                     try:
@@ -1333,6 +1404,8 @@ class Ponte:
                 return None, b"", morto, None
         for c in conns:
             c.close()
+        if isinstance(caixa.get("erro"), (TimeoutError, socket.timeout)) and time.time() >= fim - 0.5:
+            return None, b"", estourou, None
         return caixa.get("codigo"), caixa.get("corpo") or b"", "", caixa.get("erro")
 
     # ------------------------------------------------- provedores por chave
@@ -1533,12 +1606,13 @@ class Ponte:
         """Roda o processo e devolve (stdout, stderr, código, motivo_da_morte).
         Com `progresso`, lê a saída linha a linha enquanto o claude trabalha."""
         p = subprocess.Popen(
-            argv, cwd=self.dir,
+            preparar_argv(argv), cwd=self.dir,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             # Sessão própria = grupo de processos próprio. É o que permite matar
             # o `claude` E os filhos dele de uma vez, sem deixar órfão pensando
-            # depois que a resposta já não interessa a ninguém.
-            start_new_session=True,
+            # depois que a resposta já não interessa a ninguém. (No Windows quem
+            # faz isso é o taskkill /T, em matar().)
+            **opcoes_de_processo(),
         )
         morto = ""
         parar = threading.Event()
@@ -1599,6 +1673,16 @@ class Ponte:
 
     @staticmethod
     def matar(p):
+        if WINDOWS:
+            # /T leva a árvore (cmd.exe do .cmd → node → filhos). Enquanto o Popen
+            # não for colhido o pid não é reaproveitado: não há como matar outro.
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           stdin=subprocess.DEVNULL, creationflags=SEM_JANELA)
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            return
         try:
             os.killpg(os.getpgid(p.pid), signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
@@ -2569,7 +2653,34 @@ def log(*a):
 # ------------------------------------------------------------------- main
 
 
+RE_LINHA_CONF = re.compile(r"^\s*(ARAUTO_[A-Z_]+)\s*=(.*)$")
+
+
+def carregar_conf(caminho):
+    """O arauto.conf no ambiente, como o iniciar.sh faz: só as linhas
+    ARAUTO_…=valor, sem sobrescrever o que já veio do ambiente. Valor vazio
+    vale como "não configurado" (o padrão de cada opção continua valendo)."""
+    with open(caminho, encoding="utf-8-sig") as f:
+        for linha in f:
+            m = RE_LINHA_CONF.match(linha.rstrip("\r\n"))
+            if not m or m.group(1) in os.environ:
+                continue
+            valor = m.group(2).strip()
+            if valor:
+                os.environ[m.group(1)] = valor
+
+
 def flags(argv=None):
+    # --conf vem antes de tudo: os padrões das opções saem do ambiente, e é ele
+    # que o arquivo preenche.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--conf")
+    conhecidos, _ = pre.parse_known_args(argv)
+    if conhecidos.conf:
+        try:
+            carregar_conf(conhecidos.conf)
+        except OSError as e:
+            pre.error(f"não consegui ler {conhecidos.conf}: {e.strerror or e}")
     p = argparse.ArgumentParser(
         prog="arauto",
         description="Ponte HTTP local entre o analista (ctfmotor) e o CLI do Claude Code.",
@@ -2654,6 +2765,12 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="não grava nada no histórico (e recusa conversa_id)")
     p.add_argument("--exportar", metavar="ARQUIVO",
                    help="escreve o histórico inteiro em JSON (- = saída padrão) e sai, sem subir o servidor")
+    p.add_argument("--conf", metavar="ARQUIVO",
+                   help="lê as variáveis ARAUTO_… deste arquivo (o arauto.conf) sem sobrescrever as "
+                        "que já estão no ambiente; é como o iniciar.bat sobe o arauto no Windows")
+    p.add_argument("--pid", metavar="ARQUIVO",
+                   help="escreve o pid do arauto neste arquivo enquanto ele está no ar (o iniciar.bat "
+                        "usa para o parar)")
     p.add_argument("-v", "--verboso", action="store_true", help="loga o argv de cada chamada")
     p.add_argument("-V", "--version", action="version", version=f"arauto {VERSAO}")
     cfg = p.parse_args(argv)
@@ -2701,6 +2818,15 @@ class Servidor(ThreadingHTTPServer):
     # rajada de 64 clientes ao mesmo tempo (medido) já tomava "connection reset".
     request_queue_size = 128
     daemon_threads = True
+    # No Windows o SO_REUSEADDR deixa OUTRO programa escutar na mesma porta ao
+    # mesmo tempo (e roubar os pedidos, com o token junto). Lá vale o contrário:
+    # porta exclusiva, e um segundo arauto esbarra em "já está em uso".
+    allow_reuse_address = not WINDOWS
+
+    def server_bind(self):
+        if WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def abrir(host, porta):
@@ -2769,13 +2895,27 @@ def main(argv=None, parar=None):
         if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost", "::1"):
             log(f"!! {a}: {u.scheme}://{u.hostname} não é HTTPS — a chave vai viajar em texto claro")
 
+    if cfg.pid:
+        with open(cfg.pid, "w") as f:
+            f.write(str(os.getpid()))
+
     # SIGTERM (systemd, kill, `iniciar.sh parar`) encerra igual ao Ctrl+C: sem
     # isto o diretório temporário dos `claude` ficaria para trás.
     parar = parar or threading.Event()
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: parar.set())
+    # Com --pid, o arquivo some = pedido para encerrar. É o SIGTERM do Windows
+    # (lá não há sinal que um processo mande a outro): o `iniciar.bat parar`
+    # apaga o arquivo e o arauto sai do jeito certo, limpando o temporário.
+    proxima = time.time() + RETENTAR_S
     try:
-        while not parar.wait(RETENTAR_S if pendentes else 3600):
+        while not parar.wait(1 if cfg.pid else RETENTAR_S if pendentes else 3600):
+            if cfg.pid and not os.path.exists(cfg.pid):
+                log(f"{cfg.pid} sumiu: encerrando a pedido")
+                break
+            if time.time() < proxima - 0.5:
+                continue
+            proxima = time.time() + RETENTAR_S
             for host, porta in list(pendentes):
                 try:
                     servidores.append(abrir(host, porta))
@@ -2790,6 +2930,11 @@ def main(argv=None, parar=None):
         srv.shutdown()
         srv.server_close()
     ponte.fechar()
+    if cfg.pid:
+        try:
+            os.unlink(cfg.pid)
+        except OSError:
+            pass
     return 0
 
 

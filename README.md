@@ -51,13 +51,13 @@ seu programa ──POST /v1/chat/completions──▶ arauto ──┬─ claude
 
 | o quê | para quê | obrigatório? |
 |---|---|---|
-| Linux ou macOS com **Python 3.10+** | rodar o arauto | sim |
+| Linux, macOS ou Windows com **Python 3.10+** | rodar o arauto | sim |
 | **Claude Code** (`claude`) com login feito | modelos `opus`, `sonnet`, `haiku`, `fable` | ao menos um provedor |
 | **Codex** (`codex`) com login feito | modelos `GPT-…` | opcional |
 | **Ollama** rodando, com algum modelo baixado | modelos `ollama:<nome>`, 100% locais | opcional |
 | **Chave de API** da Anthropic, da OpenAI, do OpenRouter, da NotHoly ou da NVIDIA | Claude e GPT com `"api": true`, e os modelos `openrouter:…`, `notholy:…` e `nvidia:…`, sem CLI nenhum | opcional |
 | **ffmpeg** | vídeo e fotos grandes ou em HEIC | opcional |
-| `curl` | o `./iniciar.sh status` e os exemplos | recomendado |
+| `curl` | o `./iniciar.sh status` e os exemplos (o Windows 10 e 11 já trazem o `curl.exe`) | recomendado |
 
 Confira o que já existe:
 
@@ -122,6 +122,33 @@ curl -s localhost:8765/v1/chat/completions \
 A resposta vem em `choices[0].message.content`. Para parar: `./iniciar.sh parar`.
 Para rodar no terminal, com o log na tela: `./iniciar.sh` (Ctrl+C sai).
 
+### No Windows
+
+Sem Docker e sem WSL: o `iniciar.bat` faz o mesmo que o `iniciar.sh`, com os
+mesmos comandos e o mesmo `arauto.conf`.
+
+```bat
+iniciar.bat status    &rem na primeira vez cria o arauto.conf
+notepad arauto.conf
+iniciar.bat fundo     &rem numa janela minimizada, log em arauto.log
+iniciar.bat status
+iniciar.bat parar
+```
+
+O `claude` e o `codex` que o npm instala no Windows são `claude.cmd` e
+`codex.cmd`, que só abrem pelo `cmd.exe` — e ele lê de novo a linha de comando,
+onde `&`, `|`, `<`, `>`, `^` e `%` viram comando. O prompt nunca passa por ali (vai
+pelo stdin), mas o nome do modelo vem do pedido; por isso, antes de abrir um
+`.cmd`, o arauto confere a linha e **recusa** a chamada se algum argumento traz
+um desses caracteres. O `parar` apaga o `arauto.pid`, e o arauto encerra sozinho,
+limpando o temporário (o Windows não tem SIGTERM); só se ele não sair em 15s é
+que o `taskkill` encerra a árvore à força.
+
+Cuidado com pasta sincronizada: se o arauto estiver no OneDrive (a Área de
+Trabalho costuma estar) e você puser chave de API no `arauto.conf`, a chave vai
+para a nuvem junto. Nesse caso, prefira deixar a chave no ambiente
+(`setx ARAUTO_OPENAI_KEY ...`) ou o arauto numa pasta fora do OneDrive.
+
 ### 6. Aponte seus programas para ele
 
 Qualquer cliente compatível com a OpenAI funciona trocando a URL base para
@@ -175,6 +202,8 @@ Os comandos do dia a dia:
 ./iniciar.sh parar                    # encerra (espera soltar as portas)
 ./iniciar.sh exportar historico.json  # o histórico inteiro em JSON (0600)
 ```
+
+No Windows, os mesmos comandos com `iniciar.bat` no lugar de `./iniciar.sh`.
 
 ## Escolhendo a IA
 
@@ -272,7 +301,9 @@ O que vale nesses três caminhos:
 - Ela entra **só pelo `arauto.conf` ou pelo ambiente**. Não existe flag, porque
   argv é público na máquina inteira (`ps`), e nenhum pedido HTTP consegue
   informar ou trocar chave ou endereço.
-- O `iniciar.sh` deixa o `arauto.conf` em `0600`, e ele está fora do git.
+- O `iniciar.sh` deixa o `arauto.conf` em `0600`, e ele está fora do git. (No
+  Windows, valem as permissões da pasta do usuário; veja o cuidado com o OneDrive
+  em [No Windows](#no-windows).)
 - Ao subir, o arauto **tira as chaves do ambiente**: o `claude`, o `codex` e o
   `ffmpeg` que ele abre não as herdam.
 - A chave não aparece no log, no `/healthz` (que só diz **se** há chave, em
@@ -394,6 +425,9 @@ outro endereço (uma rede Docker, a rede local), configure o `ARAUTO_TOKEN`.
 ```bash
 python3 teste_arauto.py
 ```
+
+No Windows, `py -3 teste_arauto.py`: os CLIs falsos viram um `.cmd` que roda o
+script, do jeito que o npm instala o `claude` e o `codex` de verdade.
 
 Nenhum teste gasta IA de verdade: o `claude`, o `codex`, o Ollama e as APIs por
 chave dos testes são falsos e registram o que receberam (argv, stdin, cwd, permissão dos arquivos), e o
@@ -550,6 +584,8 @@ resposta decide o próximo passo, não em tudo.
 --db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/arauto/arauto.db)
 --sem-historico         não grava nada no histórico
 --exportar ARQUIVO      escreve o histórico em JSON (- = tela) e sai
+--conf ARQUIVO          lê as ARAUTO_… do arquivo, sem vencer o ambiente (o iniciar.bat usa)
+--pid ARQUIVO           grava o pid ali; apagar o arquivo encerra o arauto (o iniciar.bat usa)
 -v, --verboso           loga o argv de cada chamada
 ```
 

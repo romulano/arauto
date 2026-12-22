@@ -9,6 +9,7 @@
 # para o campo que o analista lê como erro.
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -141,21 +142,44 @@ ev({"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_token
 '''
 
 
+def escrever_cli(pasta, nome, codigo):
+    """Um CLI falso que o arauto consiga abrir. No POSIX, um script com
+    shebang; no Windows, o script e um `.cmd` que o roda — do mesmo jeito que o
+    npm instala o `claude` e o `codex` de verdade lá."""
+    if os.name != "nt":
+        caminho = os.path.join(pasta, nome)
+        with open(caminho, "w") as f:
+            f.write(codigo)
+        os.chmod(caminho, 0o755)
+        return caminho
+    script = os.path.join(pasta, nome + ".py")
+    with open(script, "w", encoding="utf-8") as f:
+        f.write(codigo)
+    caminho = os.path.join(pasta, nome + ".cmd")
+    with open(caminho, "w") as f:
+        f.write(f'@"{sys.executable}" -X utf8 "%~dp0{nome}.py" %*\n')
+    return caminho
+
+
+def apagar(pasta):
+    shutil.rmtree(pasta, ignore_errors=True)
+
+
 class Base(unittest.TestCase):
+    def assertSoDoDono(self, modo):
+        """Arquivo 0600. No Windows o modo POSIX não existe (quem fecha o
+        arquivo é a ACL da pasta do usuário): lá não há o que conferir."""
+        if os.name != "nt":
+            self.assertEqual(modo, 0o600, oct(modo))
+
     def sobe(self, *extra, modo="ok", espera=0):
         d = tempfile.mkdtemp(prefix="teste-arauto-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
-        falso = os.path.join(d, "claude-falso")
-        with open(falso, "w") as f:
-            f.write(FALSO)
-        os.chmod(falso, 0o755)
+        self.addCleanup(apagar, d)
+        falso = escrever_cli(d, "claude-falso", FALSO)
         self.log = os.path.join(d, "chamada.json")
         os.environ["FALSO_LOG"], os.environ["FALSO_MODO"] = self.log, modo
         os.environ["FALSO_ESPERA"] = str(espera)
-        codex = os.path.join(d, "codex-falso")
-        with open(codex, "w") as f:
-            f.write(FALSO_CODEX)
-        os.chmod(codex, 0o755)
+        codex = escrever_cli(d, "codex-falso", FALSO_CODEX)
         self.log_codex = os.path.join(d, "chamada-codex.json")
         os.environ["FALSO_LOG_CODEX"] = self.log_codex
 
@@ -231,7 +255,7 @@ class ContratoV1(Base):
         self.assertIn(segredo, c["stdin"])
         # O de sistema vai por arquivo, e o arquivo é só do dono.
         self.assertIn(segredo, c["sistema"])
-        self.assertEqual(c["modo_arq"], 0o600, oct(c["modo_arq"]))
+        self.assertSoDoDono(c["modo_arq"])
 
     def test_claude_sobe_sem_ferramenta_e_sem_contexto_de_projeto(self):
         self.sobe()
@@ -580,7 +604,7 @@ def video_de_teste():
                     "-pix_fmt", "yuv420p", caminho], check=True)
     with open(caminho, "rb") as f:
         dados = base64.b64encode(f.read()).decode()
-    subprocess.run(["rm", "-rf", d])
+    apagar(d)
     return dados
 
 
@@ -721,7 +745,7 @@ class Andamento(Base):
 
     def test_ticket_conta_raciocinio_e_resposta_e_aprende_a_media(self):
         d = tempfile.mkdtemp(prefix="teste-medias-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        self.addCleanup(apagar, d)
         medias = os.path.join(d, "medias.json")
         self.sobe("--timeout", "1", "--medias", medias)
         doc = self._ticket()
@@ -777,7 +801,7 @@ class VariosEnderecos(unittest.TestCase):
         parar = threading.Event()
         # 192.0.2.1 (TEST-NET-1) não existe nesta máquina: fica pendente sem derrubar os outros
         addr = f"127.0.0.1:{portas[0]},127.0.0.2:{portas[1]},192.0.2.1:{portas[0]}"
-        t = threading.Thread(target=arauto.main, args=(["--addr", addr, "--claude", "/bin/false"], parar), daemon=True)
+        t = threading.Thread(target=arauto.main, args=(["--addr", addr, "--claude", os.devnull if os.name == "nt" else "/bin/false"], parar), daemon=True)
         t.start()
         try:
             for host, porta in (("127.0.0.1", portas[0]), ("127.0.0.2", portas[1])):
@@ -794,6 +818,56 @@ class VariosEnderecos(unittest.TestCase):
             parar.set()
             t.join(10)
         self.assertFalse(t.is_alive(), "main não encerrou com o evento parar")
+
+
+class ConfEPid(unittest.TestCase):
+    """O que o iniciar.bat usa no Windows, onde não há bash para ler o
+    arauto.conf nem SIGTERM para encerrar."""
+
+    def test_conf_preenche_o_ambiente_sem_sobrescrever(self):
+        d = tempfile.mkdtemp(prefix="teste-conf-")
+        self.addCleanup(apagar, d)
+        conf = os.path.join(d, "arauto.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write("# comentário\nARAUTO_MODELO=opus\nARAUTO_ESFORCO=high\nARAUTO_TOKEN=\n"
+                    "OUTRA_COISA=x\n  ARAUTO_PARALELAS = 5 \r\n")
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ARAUTO_ESFORCO": "low"}):
+            os.environ.pop("ARAUTO_MODELO", None)
+            os.environ.pop("ARAUTO_TOKEN", None)
+            cfg = arauto.flags(["--conf", conf, "--db", os.path.join(d, "x.db")])
+            self.assertEqual(cfg.modelo, "opus")
+            self.assertEqual(cfg.esforco, "low", "o ambiente vence o arquivo")
+            self.assertEqual(cfg.paralelas, 5)
+            self.assertEqual(cfg.token, "", "valor vazio não vira configuração")
+            self.assertNotIn("OUTRA_COISA", os.environ)
+            # e a linha de comando vence os dois
+            self.assertEqual(arauto.flags(["--conf", conf, "-m", "haiku"]).modelo, "haiku")
+
+    def test_apagar_o_pid_encerra(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        porta = s.getsockname()[1]
+        s.close()
+        d = tempfile.mkdtemp(prefix="teste-pid-")
+        self.addCleanup(apagar, d)
+        pid = os.path.join(d, "arauto.pid")
+        t = threading.Thread(target=arauto.main, daemon=True, args=([
+            "--addr", f"127.0.0.1:{porta}", "--claude", os.path.join(d, "nao-existe"),
+            "--db", os.path.join(d, "a.db"), "--pid", pid],))
+        t.start()
+        for _ in range(100):
+            if os.path.exists(pid):
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("o arquivo do pid não apareceu")
+        with open(pid) as f:
+            self.assertEqual(f.read().strip(), str(os.getpid()))
+        os.unlink(pid)
+        t.join(10)
+        self.assertFalse(t.is_alive(), "o arauto não encerrou quando o pid sumiu")
 
 
 class Formato(unittest.TestCase):
@@ -870,7 +944,7 @@ class Codex(Base):
         self.assertNotIn(segredo, " ".join(argv))
         self.assertIn(segredo, c["stdin"])
         self.assertIn(segredo, c["sistema"])
-        self.assertEqual(c["modo_arq"], 0o600, oct(c["modo_arq"]))
+        self.assertSoDoDono(c["modo_arq"])
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         for f in ("--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check"):
             self.assertIn(f, argv)
@@ -915,7 +989,7 @@ class Codex(Base):
         self.assertEqual(codigo, 200, doc)
         c = self.chamada_codex()
         self.assertEqual(len(c["imagens"]), 1)
-        self.assertEqual(c["imagens"][0]["modo"], 0o600)
+        self.assertSoDoDono(c["imagens"][0]["modo"])
         self.assertIn("que é isso?", c["stdin"])
         self.assertIn("[imagem 1 anexada]", c["stdin"])
         # as imagens somem quando a chamada termina
@@ -923,7 +997,7 @@ class Codex(Base):
 
     def test_andamento_conta_eventos_do_codex(self):
         d = tempfile.mkdtemp(prefix="teste-medias-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        self.addCleanup(apagar, d)
         self.sobe("--medias", os.path.join(d, "medias.json"))
         codigo, doc = self.oi(model="gpt-6.2-sol", progresso_rotulo="teste-codex")
         self.assertEqual(codigo, 200, doc)
@@ -994,6 +1068,53 @@ class Seguranca(Base):
         self.sobe("--token", "segredo")
         codigo, _ = self.post("/run", {"prompt": "oi"}, {"Authorization": "Bearer s"})
         self.assertEqual(codigo, 401)
+
+    @unittest.skipUnless(os.name == "nt", "o cmd.exe só existe no Windows")
+    def test_modelo_nao_vira_comando_no_cmd_do_windows(self):
+        """O `claude.cmd` do npm só abre pelo cmd.exe, que lê a linha de novo. O
+        nome do modelo vem do pedido: com aspas e `&` ele abriria um programa."""
+        self.sobe()
+        alvo = os.path.join(tempfile.mkdtemp(prefix="teste-cmd-"), "invadido.txt")
+        self.addCleanup(apagar, os.path.dirname(alvo))
+        for modelo in (f'sonnet" & echo x > "{alvo}" & "', "sonnet&calc", "sonnet%PATH%"):
+            codigo, doc = self.post("/v1/chat/completions", {
+                "model": modelo, "messages": [{"role": "user", "content": "oi"}]})
+            self.assertEqual(codigo, 502, (modelo, doc))
+            self.assertIn("cmd.exe", doc["error"]["message"])
+        self.assertFalse(os.path.exists(alvo), "o cmd.exe executou o que veio no nome do modelo")
+        self.assertFalse(os.path.exists(self.log), "o claude não podia ter sido chamado")
+        # um nome comum continua passando
+        codigo, _ = self.post("/v1/chat/completions", {"model": "claude-opus-5-5[1m]",
+                                                       "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 200)
+
+
+class LinhaDoCmd(unittest.TestCase):
+    """A leitura que o arauto faz da linha antes de entregá-la ao cmd.exe."""
+
+    def test_o_argv_de_sempre_passa(self):
+        sistema = os.path.join(tempfile.gettempdir(), "sistema-abc.txt")
+        for argv in (["claude.cmd", "-p", "--setting-sources", "", "--tools", "", "--model", "sonnet"],
+                     ["codex.cmd", "exec", "-c", f"model_instructions_file={json.dumps(sistema)}",
+                      "-c", 'web_search="disabled"', "-m", "gpt-6.2-sol"],
+                     [r"C:\Program Files (x86)\nodejs\claude.cmd", "-p", "--model", "claude-opus-5-5[1m]"]):
+            self.assertTrue(arauto.linha_segura_para_cmd(argv), argv)
+
+    def test_o_que_o_cmd_leria_como_comando_e_recusado(self):
+        for ruim in ('a" & calc & "', "a&calc", "a|calc", "a>x", "a^&b", "%PATH%", "!x!",
+                     "a\nb", 'x" ^"'):
+            self.assertFalse(arauto.linha_segura_para_cmd(["claude.cmd", "--model", ruim]), ruim)
+
+    def test_entre_aspas_e_texto(self):
+        # Com espaço o argumento vai entre aspas, e ali `&` e `|` são texto para o
+        # cmd.exe: chega ao CLI como veio (e ele recusa o modelo, se for o caso).
+        for texto in ("a & calc", "a | b"):
+            self.assertTrue(arauto.linha_segura_para_cmd(["claude.cmd", "--model", texto]), texto)
+
+    def test_so_o_cmd_e_conferido(self):
+        self.assertEqual(arauto.precisa_de_cmd(r"C:\x\claude.CMD"), os.name == "nt")
+        self.assertFalse(arauto.precisa_de_cmd(r"C:\x\claude.exe"))
+        self.assertFalse(arauto.precisa_de_cmd("/usr/bin/claude"))
 
 
 class FalsoOllama(BaseHTTPRequestHandler):
@@ -1585,7 +1706,7 @@ class Historico(Base):
         self.assertIn("pergunta um", c["entrada"])
         self.assertTrue(c["resposta"].startswith("RESPOSTA:"))
         self.assertEqual(c["custo_usd"], 0.0042)
-        self.assertEqual(stat.S_IMODE(os.stat(self.db).st_mode), 0o600)
+        self.assertSoDoDono(stat.S_IMODE(os.stat(self.db).st_mode))
 
     def test_conversa_e_lembrada_na_pergunta_seguinte(self):
         self.sobe()
@@ -1694,7 +1815,7 @@ class Historico(Base):
         self.post("/v1/chat/completions", {"conversa_id": "c4", "messages": [{"role": "user", "content": "oi"}]})
         saida = os.path.join(os.path.dirname(self.db), "export.json")
         self.assertEqual(arauto.main(["--db", self.db, "--exportar", saida]), 0)
-        self.assertEqual(stat.S_IMODE(os.stat(saida).st_mode), 0o600)
+        self.assertSoDoDono(stat.S_IMODE(os.stat(saida).st_mode))
         with open(saida) as f:
             doc = json.load(f)
         self.assertEqual(doc["formato"], "arauto-historico")
