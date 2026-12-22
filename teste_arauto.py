@@ -378,6 +378,18 @@ class ContratoRun(Base):
         self.assertIn("credit balance", doc["erro"])
 
 
+class Codificacao(Base):
+    def test_sistema_com_acento_chega_inteiro_ao_cli(self):
+        """O CLI lê o arquivo do sistema em UTF-8; no Windows o Python gravaria
+        na página de código local se ninguém dissesse."""
+        self.sobe()
+        texto = "Responda em português — ação, coração ✓ 日本"
+        codigo, doc = self.post("/v1/chat/completions", {"messages": [
+            {"role": "system", "content": texto}, {"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 200, doc)
+        self.assertEqual(self.chamada()["sistema"], texto)
+
+
 class Bordas(Base):
     def test_saida_sem_json_com_codigo_zero_ainda_e_resposta(self):
         self.sobe(modo="lixo")

@@ -320,7 +320,8 @@ def ler_uso(claude, ttl=USO_TTL_S):
         p = subprocess.run(
             preparar_argv([claude, "-p", "/usage", "--output-format", "json", "--no-session-persistence",
                            "--strict-mcp-config", "--setting-sources", "", "--tools", ""]),
-            capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+            stdin=subprocess.DEVNULL,
             creationflags=SEM_JANELA)
         try:
             texto = str(json.loads(p.stdout).get("result") or "")
@@ -761,7 +762,7 @@ class Ponte:
         self.medias_arq = getattr(cfg, "medias", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)), "progresso.json")
         self.medias_lock = threading.Lock()
         try:
-            with open(self.medias_arq) as f:
+            with open(self.medias_arq, encoding="utf-8") as f:
                 self.medias = json.load(f)
         except (OSError, ValueError):
             self.medias = {}
@@ -789,7 +790,7 @@ class Ponte:
             self.medias[pr.chave] = m
             try:
                 tmp = self.medias_arq + ".tmp"
-                with open(tmp, "w") as f:
+                with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(self.medias, f, indent=1)
                 os.replace(tmp, self.medias_arq)
             except OSError as e:
@@ -811,7 +812,8 @@ class Ponte:
     @staticmethod
     def versao_de(cli):
         try:
-            p = subprocess.run(preparar_argv([cli, "--version"]), capture_output=True, text=True, timeout=20,
+            p = subprocess.run(preparar_argv([cli, "--version"]), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=20,
                                stdin=subprocess.DEVNULL, creationflags=SEM_JANELA)
             return p.stdout.strip() or p.stderr.strip()
         except Exception as e:  # noqa: BLE001 — qualquer falha aqui é "não achei o CLI"
@@ -822,11 +824,11 @@ class Ponte:
         mantém em ~/.codex); sem cache, a lista da tela dele."""
         try:
             with open(os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"),
-                                   "models_cache.json")) as f:
+                                   "models_cache.json"), encoding="utf-8") as f:
                 slugs = [m["slug"] for m in json.load(f).get("models") or []
                          if isinstance(m, dict) and modelo_codex(str(m.get("slug") or ""))]
             return slugs or list(MODELOS_CODEX)
-        except (OSError, ValueError, AttributeError, KeyError):
+        except (OSError, ValueError, AttributeError, KeyError):  # ValueError cobre UnicodeDecodeError
             return list(MODELOS_CODEX)
 
     def argv(self, sistema_arq, modelo, permissao, turnos, negadas, ferramentas, esforco, stream=False,
@@ -1194,7 +1196,9 @@ class Ponte:
                 return r
             if sistema.strip():
                 fd, sistema_arq = tempfile.mkstemp(prefix="sistema-", suffix=".txt", dir=self.dir)
-                with os.fdopen(fd, "w") as f:  # mkstemp já cria 0600
+                # UTF-8 sempre: é como o CLI (node) lê. Sem dizer, o Python no
+                # Windows gravaria na página de código local, e acento virava lixo.
+                with os.fdopen(fd, "w", encoding="utf-8") as f:  # mkstemp já cria 0600
                     f.write(sistema)
             if codex:
                 # O Codex não lê blocos de imagem pelo stdin: cada foto (ou quadro
@@ -2660,7 +2664,7 @@ def carregar_conf(caminho):
     """O arauto.conf no ambiente, como o iniciar.sh faz: só as linhas
     ARAUTO_…=valor, sem sobrescrever o que já veio do ambiente. Valor vazio
     vale como "não configurado" (o padrão de cada opção continua valendo)."""
-    with open(caminho, encoding="utf-8-sig") as f:
+    with open(caminho, encoding="utf-8-sig", errors="replace") as f:
         for linha in f:
             m = RE_LINHA_CONF.match(linha.rstrip("\r\n"))
             if not m or m.group(1) in os.environ:
@@ -2790,10 +2794,12 @@ def exportar(cfg):
     finally:
         m.fechar()
     if cfg.exportar == "-":
+        if WINDOWS and not sys.stdout.isatty():
+            sys.stdout.reconfigure(encoding="utf-8")  # redirecionado, o padrão seria cp1252
         sys.stdout.write(doc + "\n")
         return 0
     fd = os.open(cfg.exportar, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(doc + "\n")
     log(f"histórico exportado para {cfg.exportar}")
     return 0
@@ -2842,6 +2848,10 @@ RETENTAR_S = 15
 
 
 def main(argv=None, parar=None):
+    if WINDOWS and not sys.stderr.isatty():
+        # Log num arquivo (iniciar.bat fundo): UTF-8, e um caractere que não
+        # cabe não derruba a thread que ia só registrar uma linha.
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     cfg = flags(argv)
     if cfg.exportar:
         return exportar(cfg)
