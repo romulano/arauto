@@ -191,6 +191,8 @@ argumentos extras vão direto ao `arauto.py` (`./iniciar.sh -e high`).
 | `ARAUTO_FFMPEG` | `ffmpeg` do PATH | caminho do ffmpeg. |
 | `ARAUTO_QUADROS_VIDEO` | `8` | quantos quadros tirar de cada vídeo. |
 | `ARAUTO_MAX_CORPO_MB` | `64` | teto de um pedido, contando fotos e vídeos em base64. |
+| `ARAUTO_SESSAO` | `nova` | `retomar` continua as conversas na sessão que o CLI guardou. Veja [Sessão do CLI](#sessão-do-cli-nova-ou-retomar). |
+| `ARAUTO_SESSAO_MAX_TURNOS` | `0` | com `retomar`, quantas perguntas uma sessão aguenta antes de começar outra (0 = sem teto). |
 | `ARAUTO_FERRAMENTAS_COM_IMAGEM` | `0` | `1` mantém as ferramentas do cliente (function-calling) quando o pedido traz foto ou vídeo. Veja [Fotos e vídeos](#fotos-e-vídeos). |
 | `ARAUTO_JOB_TETO` | `1800` | quanto um trabalho que virou ticket pode rodar, em segundos. |
 
@@ -422,6 +424,37 @@ Essas rotas só abrem **a partir desta máquina** (127.0.0.1) quando não há to
 com `ARAUTO_TOKEN`, pedem o token. Para levar o histórico embora:
 `./iniciar.sh exportar historico.json` (o arquivo sai `0600`).
 
+### Sessão do CLI: `nova` ou `retomar`
+
+De fábrica (`"sessao": "nova"`), cada pergunta sobe um `claude`/`codex` novo, sem
+sessão no disco, e a conversa vai inteira no prompt a cada vez. É o mais
+previsível: nada do que o CLI pensou numa pergunta vaza para a próxima.
+
+Com `"sessao": "retomar"` (e um `conversa_id`), a conversa continua **na sessão
+que o próprio CLI guardou** (`claude -p --resume <id>`, `codex exec resume <id>`):
+só a mensagem nova vai, e o modelo lembra também o que fez entre as respostas. Serve
+para um agente de vários passos (um assistente de voz, uma automação que olha a
+tela); para perguntas soltas, o de fábrica é melhor.
+
+- **No servidor:** `ARAUTO_SESSAO=retomar` (ou `--sessao retomar`) vale para quem
+  manda `conversa_id`; pergunta sem conversa continua avulsa. O pedido troca por
+  chamada com `"sessao": "nova"` ou `"retomar"`.
+- **Teto:** `ARAUTO_SESSAO_MAX_TURNOS=20` (ou `"sessao_max_turnos"` no pedido)
+  passa a conversa para uma sessão nova a cada 20 perguntas, levando o histórico
+  do arauto — para o modelo não se perder numa sessão longa demais. `0` = sem teto.
+- **Se não der para retomar** (a sessão sumiu, o CLI foi atualizado, a conversa
+  andou sem ela com uma chamada `nova` no meio, trocou de Claude para GPT), a
+  pergunta vai numa sessão nova com o histórico do arauto, como no modo de fábrica.
+  O histórico do arauto continua sendo a fonte da verdade.
+- A resposta diz o que aconteceu: `arauto.sessao` (o id da sessão do CLI) e
+  `arauto.sessao_retomada` (true/false).
+- O pedido **nunca escolhe o id da sessão**: só retoma a que o arauto criou para
+  aquela conversa. Sem isso, quem alcança a porta poderia abrir as suas sessões
+  pessoais do Claude Code.
+- As sessões ficam onde o CLI guarda as dele (`~/.claude`, `~/.codex`), com a
+  pasta de trabalho fixa `sessoes/` ao lado do histórico, para continuarem depois
+  de reiniciar o arauto. `DELETE /v1/conversas/<id>` esquece a ligação.
+
 ## Segurança: o que um pedido não consegue
 
 Um pedido HTTP não liga ferramenta nem afrouxa permissão. `permission_mode` aceita
@@ -597,6 +630,8 @@ resposta decide o próximo passo, não em tudo.
 --colibri-url URL       coli serve local (padrão http://127.0.0.1:8000/v1; chave opcional: ARAUTO_COLIBRI_KEY)
 --api                   Claude e GPT pela API quando o pedido não traz o campo api
 --max-tokens 16000      teto da resposta na API da Anthropic sem max_tokens no pedido
+--sessao nova           nova|retomar: como uma conversa chega ao claude/codex (o pedido escolhe com sessao)
+--sessao-max-turnos 0   com retomar, perguntas por sessão antes de começar outra (0 = sem teto)
 --ferramentas-com-imagem  com foto ou vídeo, mantém as ferramentas do cliente (o pedido escolhe com ferramentas_com_imagem)
 --db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/arauto/arauto.db)
 --sem-historico         não grava nada no histórico

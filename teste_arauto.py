@@ -53,6 +53,17 @@ if "--system-prompt-file" in argv:
     modo_arq = stat.S_IMODE(os.stat(p).st_mode)
 json.dump({"argv": argv, "stdin": entrada, "cwd": os.getcwd(),
            "sistema": sistema, "modo_arq": modo_arq}, open(log, "w"))
+with open(log + ".todas", "a") as f:
+    f.write(json.dumps({"argv": argv, "stdin": entrada, "cwd": os.getcwd()}) + "\n")
+# sessão: a retomada mantém o id; uma nova que fica no disco ganha um id novo
+if "--resume" in argv:
+    sessao = argv[argv.index("--resume") + 1]
+    if modo == "sessao-sumiu":
+        print(f"No conversation found with session ID: {sessao}", file=sys.stderr); sys.exit(1)
+elif "--no-session-persistence" in argv:
+    sessao = "sess-1"
+else:
+    sessao = "sess-%d" % (time.time_ns() % 10**9)
 if "--input-format" in argv and argv[argv.index("--input-format") + 1] == "stream-json":
     # foto/vídeo: uma mensagem JSON no stdin; responde em eventos, um por linha
     blocos = json.loads(entrada.strip().splitlines()[0])["message"]["content"]
@@ -65,7 +76,7 @@ if "--input-format" in argv and argv[argv.index("--input-format") + 1] == "strea
     print(json.dumps({"type": "system", "subtype": "init"}))
     print(json.dumps({"type": "assistant", "message": {}}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                      "result": resultado, "num_turns": 1,
+                      "result": resultado, "num_turns": 1, "session_id": sessao,
                       "total_cost_usd": 0.001, "usage": {"input_tokens": 5, "output_tokens": 2}}))
     sys.exit(0)
 if "--include-partial-messages" in argv:
@@ -101,7 +112,7 @@ if modo == "avisa":
     print("aviso: sua versao esta velha", file=sys.stderr)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": "RESPOSTA: " + entrada.strip()[:40],
-                  "session_id": "sess-1", "num_turns": 1, "total_cost_usd": 0.0042,
+                  "session_id": sessao, "num_turns": 1, "total_cost_usd": 0.0042,
                   "duration_ms": 12, "usage": {"input_tokens": 10, "output_tokens": 3,
                                                "cache_read_input_tokens": 5}}))
 '''
@@ -127,10 +138,18 @@ for i, a in enumerate(argv):
                         "modo": stat.S_IMODE(os.stat(argv[i + 1]).st_mode)})
 json.dump({"argv": argv, "stdin": entrada, "cwd": os.getcwd(), "sistema": sistema,
            "modo_arq": modo_arq, "imagens": imagens}, open(os.environ["FALSO_LOG_CODEX"], "w"))
+with open(os.environ["FALSO_LOG_CODEX"] + ".todas", "a") as f:
+    f.write(json.dumps({"argv": argv, "stdin": entrada}) + "\n")
 def ev(d):
     print(json.dumps(d), flush=True)
 modelo = argv[argv.index("-m") + 1]
-ev({"type": "thread.started", "thread_id": "thr-1"})
+if "resume" in argv:
+    fio = argv[argv.index("resume") + 1]
+    if os.environ.get("FALSO_MODO") == "sessao-sumiu":
+        print(f"Error: no rollout found for thread id {fio}", file=sys.stderr); sys.exit(1)
+else:
+    fio = "thr-1" if "--ephemeral" in argv else "thr-%d" % (time.time_ns() % 10**9)
+ev({"type": "thread.started", "thread_id": fio})
 ev({"type": "turn.started"})
 if os.environ.get("FALSO_MODO") == "erro":
     ev({"type": "error", "message": f"The '{modelo}' model is not supported"})
@@ -908,6 +927,167 @@ class VariosEnderecos(unittest.TestCase):
             parar.set()
             t.join(10)
         self.assertFalse(t.is_alive(), "main não encerrou com o evento parar")
+
+
+class SessaoRetomar(Base):
+    """sessao=retomar: a conversa continua na sessão que o próprio CLI
+    guardou, e só a mensagem nova vai. De fábrica (nova), nada muda."""
+
+    def todas(self, codex=False):
+        caminho = (self.log_codex if codex else self.log) + ".todas"
+        if not os.path.exists(caminho):
+            return []
+        with open(caminho) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def fala(self, texto, cid="c1", **extra):
+        codigo, doc = self.post("/v1/chat/completions", {
+            "conversa_id": cid, "messages": [{"role": "user", "content": texto}], **extra})
+        self.assertEqual(codigo, 200, doc)
+        return doc
+
+    def test_de_fabrica_cada_pergunta_e_uma_sessao_que_nao_fica(self):
+        self.sobe()
+        self.fala("primeira")
+        doc = self.fala("segunda")
+        c = self.chamada()
+        self.assertIn("--no-session-persistence", c["argv"])
+        self.assertNotIn("--resume", c["argv"])
+        self.assertIn("primeira", c["stdin"], "sem retomar, o histórico vai no prompt")
+        self.assertFalse(doc["arauto"]["sessao_retomada"])
+
+    def test_retomar_continua_a_sessao_do_claude(self):
+        self.sobe()
+        a = self.fala("primeira", sessao="retomar")
+        c1 = self.chamada()
+        self.assertNotIn("--no-session-persistence", c1["argv"])
+        self.assertNotIn("--resume", c1["argv"])
+        self.assertFalse(a["arauto"]["sessao_retomada"])
+        b = self.fala("segunda", sessao="retomar")
+        c2 = self.chamada()
+        self.assertEqual(c2["argv"][c2["argv"].index("--resume") + 1], a["arauto"]["sessao"])
+        self.assertEqual(c2["stdin"], "segunda", "só a mensagem nova: o resto a sessão já tem")
+        self.assertTrue(b["arauto"]["sessao_retomada"])
+        self.assertEqual(b["arauto"]["sessao"], a["arauto"]["sessao"])
+        # pasta fixa ao lado do histórico: a sessão sobrevive a reiniciar o arauto
+        fixa = os.path.join(os.path.dirname(self.db), "sessoes")
+        self.assertEqual(os.path.normcase(c1["cwd"]), os.path.normcase(fixa))
+        self.assertEqual(c2["cwd"], c1["cwd"])
+
+    def test_servidor_retomar_e_pergunta_avulsa_continua_igual(self):
+        self.sobe("--sessao", "retomar")
+        codigo, _ = self.post("/v1/chat/completions", {"messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 200)
+        self.assertIn("--no-session-persistence", self.chamada()["argv"])
+        self.fala("primeira")
+        self.fala("segunda")
+        self.assertIn("--resume", self.chamada()["argv"])
+        # e o pedido desliga numa chamada
+        self.fala("terceira", sessao="nova")
+        self.assertIn("--no-session-persistence", self.chamada()["argv"])
+
+    def test_retomar_sem_conversa_e_modo_desconhecido_sao_400(self):
+        self.sobe()
+        codigo, doc = self.post("/v1/chat/completions", {"sessao": "retomar",
+                                                         "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 400, doc)
+        self.assertIn("conversa_id", doc["error"]["message"])
+        codigo, _ = self.post("/v1/chat/completions", {"sessao": "eterna", "conversa_id": "x",
+                                                       "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 400)
+        self.assertFalse(os.path.exists(self.log), "nenhum CLI podia ter subido")
+
+    def test_sessao_que_sumiu_volta_ao_historico_numa_nova(self):
+        self.sobe()
+        a = self.fala("primeira", sessao="retomar")
+        os.environ["FALSO_MODO"] = "sessao-sumiu"
+        b = self.fala("segunda", sessao="retomar")
+        tentativas = self.todas()[-2:]
+        self.assertIn("--resume", tentativas[0]["argv"])
+        self.assertNotIn("--resume", tentativas[1]["argv"])
+        self.assertIn("primeira", tentativas[1]["stdin"], "a sessão nova leva o histórico do arauto")
+        self.assertFalse(b["arauto"]["sessao_retomada"])
+        self.assertNotEqual(b["arauto"]["sessao"], a["arauto"]["sessao"])
+        os.environ["FALSO_MODO"] = "ok"
+        self.fala("terceira", sessao="retomar")
+        c = self.chamada()
+        self.assertEqual(c["argv"][c["argv"].index("--resume") + 1], b["arauto"]["sessao"])
+        self.assertEqual(c["stdin"], "terceira")
+
+    def test_teto_de_turnos_comeca_outra_sessao(self):
+        self.sobe("--sessao", "retomar", "--sessao-max-turnos", "2")
+        self.fala("um")
+        self.fala("dois")
+        self.assertIn("--resume", self.chamada()["argv"])
+        self.fala("três")
+        c = self.chamada()
+        self.assertNotIn("--resume", c["argv"], "dois turnos na sessão: a terceira começa outra")
+        self.assertIn("um", c["stdin"])
+        self.fala("quatro", sessao_max_turnos=0)
+        self.assertIn("--resume", self.chamada()["argv"], "o pedido tira o teto")
+
+    def test_conversa_que_andou_sem_a_sessao_nao_e_retomada(self):
+        self.sobe()
+        self.fala("primeira", sessao="retomar")
+        self.fala("segunda")  # sessao=nova: a sessão do CLI não viu esta
+        self.fala("terceira", sessao="retomar")
+        c = self.chamada()
+        self.assertNotIn("--resume", c["argv"])
+        self.assertIn("segunda", c["stdin"])
+
+    def test_codex_retoma_com_exec_resume(self):
+        self.sobe()
+        a = self.fala("primeira", sessao="retomar", model="gpt-6.2-sol")
+        c1 = self.chamada_codex()
+        self.assertNotIn("--ephemeral", c1["argv"])
+        self.assertNotIn("resume", c1["argv"])
+        b = self.fala("segunda", sessao="retomar", model="gpt-6.2-sol")
+        c2 = self.chamada_codex()
+        self.assertEqual(c2["argv"][-2:], ["resume", a["arauto"]["sessao"]])
+        self.assertEqual(c2["stdin"], "segunda")
+        self.assertTrue(b["arauto"]["sessao_retomada"])
+        fixa = os.path.join(os.path.dirname(self.db), "sessoes")
+        self.assertEqual(os.path.normcase(c2["argv"][c2["argv"].index("-C") + 1]), os.path.normcase(fixa))
+
+    def test_trocar_de_provedor_comeca_outra_sessao(self):
+        self.sobe("--sessao", "retomar")
+        self.fala("primeira")
+        self.fala("segunda", model="gpt-6.2-sol")
+        c = self.chamada_codex()
+        self.assertNotIn("resume", c["argv"])
+        self.assertIn("primeira", c["stdin"])
+        self.fala("terceira", model="gpt-6.2-sol")
+        self.assertIn("resume", self.chamada_codex()["argv"])
+
+    def test_apagar_a_conversa_esquece_a_sessao(self):
+        self.sobe()
+        self.fala("primeira", cid="c9", sessao="retomar")
+        self.assertIsNotNone(self.ponte.memoria.sessao_cli("c9")[0])
+        req = urllib.request.Request(self.base + "/v1/conversas/c9", method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        self.assertIsNone(self.ponte.memoria.sessao_cli("c9")[0])
+
+    def test_run_tambem_retoma(self):
+        self.sobe()
+        _, a = self.post("/run", {"prompt": "primeira", "conversa_id": "r1", "sessao": "retomar"})
+        self.assertTrue(a["ok"], a)
+        _, b = self.post("/run", {"prompt": "segunda", "conversa_id": "r1", "sessao": "retomar"})
+        self.assertTrue(b["sessao_retomada"])
+        self.assertEqual(self.chamada()["stdin"], "segunda")
+
+    def test_foto_na_sessao_retomada_vai_so_a_nova(self):
+        self.sobe()
+        self.fala("primeira", sessao="retomar")
+        codigo, doc = self.post("/v1/chat/completions", {"conversa_id": "c1", "sessao": "retomar", "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "e esta foto?"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}]})
+        self.assertEqual(codigo, 200, doc)
+        c = self.chamada()
+        self.assertIn("--resume", c["argv"])
+        blocos = json.loads(c["stdin"])["message"]["content"]
+        self.assertEqual([b.get("text", "<imagem>") for b in blocos], ["e esta foto?", "<imagem>"])
+        self.assertTrue(doc["arauto"]["sessao_retomada"])
 
 
 class ConfEPid(unittest.TestCase):
