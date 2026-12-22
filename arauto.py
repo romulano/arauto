@@ -778,6 +778,9 @@ class Ponte:
         self.vaga = threading.BoundedSemaphore(cfg.paralelas)
         self.lock = threading.Lock()
         self.em_voo = 0
+        # sessões do CLI retomadas neste momento: duas perguntas da mesma
+        # conversa ao mesmo tempo não continuam a mesma sessão em paralelo
+        self.sessoes_em_uso = set()
         self.chamadas = 0
         self.falhas = 0
         self.custo = 0.0
@@ -1241,6 +1244,7 @@ class Ponte:
             progresso.ultimo = time.time()
 
         sistema_arq = ""
+        reservada = ""
         imagens = []
         try:
             if api:
@@ -1273,7 +1277,16 @@ class Ponte:
                         log(f"conversa {sessao['conversa']}: a sessão do {r.provedor} chegou a "
                             f"{guardada['turnos']} turnos (o teto); começo outra com o histórico")
                     else:
-                        resumir, turnos_antes = guardada["sessao"], guardada["turnos"]
+                        with self.lock:
+                            livre = guardada["sessao"] not in self.sessoes_em_uso
+                            if livre:
+                                self.sessoes_em_uso.add(guardada["sessao"])
+                        if livre:
+                            reservada = resumir = guardada["sessao"]
+                            turnos_antes = guardada["turnos"]
+                        else:
+                            log(f"conversa {sessao['conversa']}: a sessão {guardada['sessao']} está "
+                                "respondendo outra pergunta; esta vai numa sessão nova, com o histórico")
             prazo_fim = time.time() + restante
 
             def uma_vez(r, retomar):
@@ -1371,6 +1384,9 @@ class Ponte:
             r.dur_ms = int((time.time() - t0) * 1000)
             r.erro = f"{type(e).__name__}: {e}"
         finally:
+            if reservada:
+                with self.lock:
+                    self.sessoes_em_uso.discard(reservada)
             for arq in [sistema_arq, *imagens]:
                 if not arq:
                     continue
@@ -3011,6 +3027,9 @@ http://127.0.0.1:8765/v1/chat/completions.""")
     p.add_argument("-v", "--verboso", action="store_true", help="loga o argv de cada chamada")
     p.add_argument("-V", "--version", action="version", version=f"arauto {VERSAO}")
     cfg = p.parse_args(argv)
+    # O argparse não confere `choices` no valor padrão, que aqui vem do ambiente
+    if cfg.sessao not in MODOS_SESSAO:
+        p.error(f"ARAUTO_SESSAO={cfg.sessao!r} não existe (use: {', '.join(MODOS_SESSAO)})")
     # Chave não tem flag de propósito: argv é público na máquina inteira (`ps`)
     cfg.chaves = chaves_do_ambiente()
     return cfg

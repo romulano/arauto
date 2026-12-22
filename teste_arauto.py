@@ -971,7 +971,8 @@ class SessaoRetomar(Base):
         self.assertEqual(b["arauto"]["sessao"], a["arauto"]["sessao"])
         # pasta fixa ao lado do histórico: a sessão sobrevive a reiniciar o arauto
         fixa = os.path.join(os.path.dirname(self.db), "sessoes")
-        self.assertEqual(os.path.normcase(c1["cwd"]), os.path.normcase(fixa))
+        # realpath: no macOS o /var do tempfile é um link para /private/var
+        self.assertEqual(os.path.normcase(os.path.realpath(c1["cwd"])), os.path.normcase(os.path.realpath(fixa)))
         self.assertEqual(c2["cwd"], c1["cwd"])
 
     def test_servidor_retomar_e_pergunta_avulsa_continua_igual(self):
@@ -1047,7 +1048,8 @@ class SessaoRetomar(Base):
         self.assertEqual(c2["stdin"], "segunda")
         self.assertTrue(b["arauto"]["sessao_retomada"])
         fixa = os.path.join(os.path.dirname(self.db), "sessoes")
-        self.assertEqual(os.path.normcase(c2["argv"][c2["argv"].index("-C") + 1]), os.path.normcase(fixa))
+        self.assertEqual(os.path.normcase(os.path.realpath(c2["argv"][c2["argv"].index("-C") + 1])),
+                         os.path.normcase(os.path.realpath(fixa)))
 
     def test_trocar_de_provedor_comeca_outra_sessao(self):
         self.sobe("--sessao", "retomar")
@@ -1058,6 +1060,27 @@ class SessaoRetomar(Base):
         self.assertIn("primeira", c["stdin"])
         self.fala("terceira", model="gpt-6.2-sol")
         self.assertIn("resume", self.chamada_codex()["argv"])
+
+    def test_duas_perguntas_juntas_nao_retomam_a_mesma_sessao(self):
+        self.sobe("--sessao", "retomar")
+        self.fala("primeira")
+        os.environ["FALSO_ESPERA"] = "1"
+        resultados = []
+        ts = [threading.Thread(target=lambda t=t: resultados.append(self.fala(t))) for t in ("a", "b")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        self.assertEqual(len(resultados), 2)
+        retomadas = [c for c in self.todas()[-2:] if "--resume" in c["argv"]]
+        self.assertEqual(len(retomadas), 1, "só uma das duas continua a sessão; a outra vai numa nova")
+
+    def test_ambiente_com_modo_desconhecido_nao_sobe(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ARAUTO_SESSAO": "eterna"}), \
+                mock.patch("sys.stderr", new_callable=__import__("io").StringIO):
+            with self.assertRaises(SystemExit):
+                arauto.flags([])
 
     def test_apagar_a_conversa_esquece_a_sessao(self):
         self.sobe()
