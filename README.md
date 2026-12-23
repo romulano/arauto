@@ -451,9 +451,18 @@ tela); para perguntas soltas, o de fábrica é melhor.
 - O pedido **nunca escolhe o id da sessão**: só retoma a que o arauto criou para
   aquela conversa. Sem isso, quem alcança a porta poderia abrir as suas sessões
   pessoais do Claude Code.
+- **Duas perguntas ao mesmo tempo** na mesma conversa: a primeira retoma a sessão
+  e a outra vai numa sessão nova com o histórico, para dois CLIs não escreverem na
+  mesma sessão juntos.
 - As sessões ficam onde o CLI guarda as dele (`~/.claude`, `~/.codex`), com a
   pasta de trabalho fixa `sessoes/` ao lado do histórico, para continuarem depois
-  de reiniciar o arauto. `DELETE /v1/conversas/<id>` esquece a ligação.
+  de reiniciar o arauto. `DELETE /v1/conversas/<id>` esquece a ligação. Elas não
+  se misturam com as suas: as do `codex exec` não entram na lista do app do Codex,
+  e as do `claude` ficam no projeto da pasta `sessoes/`, fora do `claude --resume`
+  das suas pastas.
+- O uso (`usage`) é o da pergunta, também no Codex, que ao retomar informa o total
+  da sessão: o arauto desconta o que já tinha contado.
+- Testado com o Claude Code 2.1.356 e o Codex CLI 0.180.
 
 ## Segurança: o que um pedido não consegue
 
