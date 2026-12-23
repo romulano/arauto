@@ -9,6 +9,7 @@
 # para o campo que o analista lê como erro.
 import json
 import os
+import shutil
 import stat
 import subprocess
 import sys
@@ -52,15 +53,30 @@ if "--system-prompt-file" in argv:
     modo_arq = stat.S_IMODE(os.stat(p).st_mode)
 json.dump({"argv": argv, "stdin": entrada, "cwd": os.getcwd(),
            "sistema": sistema, "modo_arq": modo_arq}, open(log, "w"))
+with open(log + ".todas", "a") as f:
+    f.write(json.dumps({"argv": argv, "stdin": entrada, "cwd": os.getcwd()}) + "\n")
+# sessão: a retomada mantém o id; uma nova que fica no disco ganha um id novo
+if "--resume" in argv:
+    sessao = argv[argv.index("--resume") + 1]
+    if modo == "sessao-sumiu":
+        print(f"No conversation found with session ID: {sessao}", file=sys.stderr); sys.exit(1)
+elif "--no-session-persistence" in argv:
+    sessao = "sess-1"
+else:
+    sessao = "sess-%d" % (time.time_ns() % 10**9)
 if "--input-format" in argv and argv[argv.index("--input-format") + 1] == "stream-json":
     # foto/vídeo: uma mensagem JSON no stdin; responde em eventos, um por linha
     blocos = json.loads(entrada.strip().splitlines()[0])["message"]["content"]
     n = sum(1 for b in blocos if b.get("type") == "image")
     textos = " | ".join(b["text"] for b in blocos if b.get("type") == "text")
+    resultado = f"IMAGENS={n} TEXTO={textos[:300]}"
+    if modo == "ferramenta":
+        # pede uma ferramenta do cliente, no protocolo do shim
+        resultado = "```tool_calls\n" + json.dumps([{"name": "clicar", "arguments": {"imagens": n}}]) + "\n```"
     print(json.dumps({"type": "system", "subtype": "init"}))
     print(json.dumps({"type": "assistant", "message": {}}))
     print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
-                      "result": f"IMAGENS={n} TEXTO={textos[:300]}", "num_turns": 1,
+                      "result": resultado, "num_turns": 1, "session_id": sessao,
                       "total_cost_usd": 0.001, "usage": {"input_tokens": 5, "output_tokens": 2}}))
     sys.exit(0)
 if "--include-partial-messages" in argv:
@@ -96,7 +112,7 @@ if modo == "avisa":
     print("aviso: sua versao esta velha", file=sys.stderr)
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False,
                   "result": "RESPOSTA: " + entrada.strip()[:40],
-                  "session_id": "sess-1", "num_turns": 1, "total_cost_usd": 0.0042,
+                  "session_id": sessao, "num_turns": 1, "total_cost_usd": 0.0042,
                   "duration_ms": 12, "usage": {"input_tokens": 10, "output_tokens": 3,
                                                "cache_read_input_tokens": 5}}))
 '''
@@ -122,10 +138,18 @@ for i, a in enumerate(argv):
                         "modo": stat.S_IMODE(os.stat(argv[i + 1]).st_mode)})
 json.dump({"argv": argv, "stdin": entrada, "cwd": os.getcwd(), "sistema": sistema,
            "modo_arq": modo_arq, "imagens": imagens}, open(os.environ["FALSO_LOG_CODEX"], "w"))
+with open(os.environ["FALSO_LOG_CODEX"] + ".todas", "a") as f:
+    f.write(json.dumps({"argv": argv, "stdin": entrada}) + "\n")
 def ev(d):
     print(json.dumps(d), flush=True)
 modelo = argv[argv.index("-m") + 1]
-ev({"type": "thread.started", "thread_id": "thr-1"})
+if "resume" in argv:
+    fio = argv[argv.index("resume") + 1]
+    if os.environ.get("FALSO_MODO") == "sessao-sumiu":
+        print(f"Error: no rollout found for thread id {fio}", file=sys.stderr); sys.exit(1)
+else:
+    fio = "thr-1" if "--ephemeral" in argv else "thr-%d" % (time.time_ns() % 10**9)
+ev({"type": "thread.started", "thread_id": fio})
 ev({"type": "turn.started"})
 if os.environ.get("FALSO_MODO") == "erro":
     ev({"type": "error", "message": f"The '{modelo}' model is not supported"})
@@ -136,26 +160,51 @@ ev({"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "tex
 ev({"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "rascunho"}})
 ev({"type": "item.completed", "item": {"id": "item_2", "type": "agent_message",
     "text": f"CODEX {modelo} IMAGENS={len(imagens)}: " + entrada.strip()[:60]}})
-ev({"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 80,
-    "output_tokens": 7, "reasoning_output_tokens": 2}})
+# como o exec de verdade: ao retomar, o uso informado é o da sessão inteira
+vezes = int(os.environ.get("FALSO_TURNOS_DA_SESSAO", "1")) if "resume" in argv else 1
+ev({"type": "turn.completed", "usage": {"input_tokens": 100 * vezes, "cached_input_tokens": 80 * vezes,
+    "output_tokens": 7 * vezes, "reasoning_output_tokens": 2 * vezes}})
 '''
 
 
+def escrever_cli(pasta, nome, codigo):
+    """Um CLI falso que o arauto consiga abrir. No POSIX, um script com
+    shebang; no Windows, o script e um `.cmd` que o roda — do mesmo jeito que o
+    npm instala o `claude` e o `codex` de verdade lá."""
+    if os.name != "nt":
+        caminho = os.path.join(pasta, nome)
+        with open(caminho, "w") as f:
+            f.write(codigo)
+        os.chmod(caminho, 0o755)
+        return caminho
+    script = os.path.join(pasta, nome + ".py")
+    with open(script, "w", encoding="utf-8") as f:
+        f.write(codigo)
+    caminho = os.path.join(pasta, nome + ".cmd")
+    with open(caminho, "w") as f:
+        f.write(f'@"{sys.executable}" -X utf8 "%~dp0{nome}.py" %*\n')
+    return caminho
+
+
+def apagar(pasta):
+    shutil.rmtree(pasta, ignore_errors=True)
+
+
 class Base(unittest.TestCase):
+    def assertSoDoDono(self, modo):
+        """Arquivo 0600. No Windows o modo POSIX não existe (quem fecha o
+        arquivo é a ACL da pasta do usuário): lá não há o que conferir."""
+        if os.name != "nt":
+            self.assertEqual(modo, 0o600, oct(modo))
+
     def sobe(self, *extra, modo="ok", espera=0):
         d = tempfile.mkdtemp(prefix="teste-arauto-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
-        falso = os.path.join(d, "claude-falso")
-        with open(falso, "w") as f:
-            f.write(FALSO)
-        os.chmod(falso, 0o755)
+        self.addCleanup(apagar, d)
+        falso = escrever_cli(d, "claude-falso", FALSO)
         self.log = os.path.join(d, "chamada.json")
         os.environ["FALSO_LOG"], os.environ["FALSO_MODO"] = self.log, modo
         os.environ["FALSO_ESPERA"] = str(espera)
-        codex = os.path.join(d, "codex-falso")
-        with open(codex, "w") as f:
-            f.write(FALSO_CODEX)
-        os.chmod(codex, 0o755)
+        codex = escrever_cli(d, "codex-falso", FALSO_CODEX)
         self.log_codex = os.path.join(d, "chamada-codex.json")
         os.environ["FALSO_LOG_CODEX"] = self.log_codex
 
@@ -231,7 +280,7 @@ class ContratoV1(Base):
         self.assertIn(segredo, c["stdin"])
         # O de sistema vai por arquivo, e o arquivo é só do dono.
         self.assertIn(segredo, c["sistema"])
-        self.assertEqual(c["modo_arq"], 0o600, oct(c["modo_arq"]))
+        self.assertSoDoDono(c["modo_arq"])
 
     def test_claude_sobe_sem_ferramenta_e_sem_contexto_de_projeto(self):
         self.sobe()
@@ -352,6 +401,18 @@ class ContratoRun(Base):
         self.assertFalse(doc["ok"])
         self.assertIn("credit balance", doc["raw"]["stderr"])
         self.assertIn("credit balance", doc["erro"])
+
+
+class Codificacao(Base):
+    def test_sistema_com_acento_chega_inteiro_ao_cli(self):
+        """O CLI lê o arquivo do sistema em UTF-8; no Windows o Python gravaria
+        na página de código local se ninguém dissesse."""
+        self.sobe()
+        texto = "Responda em português — ação, coração ✓ 日本"
+        codigo, doc = self.post("/v1/chat/completions", {"messages": [
+            {"role": "system", "content": texto}, {"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 200, doc)
+        self.assertEqual(self.chamada()["sistema"], texto)
 
 
 class Bordas(Base):
@@ -580,7 +641,7 @@ def video_de_teste():
                     "-pix_fmt", "yuv420p", caminho], check=True)
     with open(caminho, "rb") as f:
         dados = base64.b64encode(f.read()).decode()
-    subprocess.run(["rm", "-rf", d])
+    apagar(d)
     return dados
 
 
@@ -652,6 +713,80 @@ class Midia(Base):
         self.assertIn("quadros_video", doc["midia"])
 
 
+class MidiaComFerramentas(Base):
+    """Foto e function-calling juntos: desligado de fábrica (a foto vai sem as
+    ferramentas do cliente, como sempre foi); o servidor ou o pedido ligam."""
+
+    TOOLS = [{"type": "function", "function": {
+        "name": "clicar", "description": "clica num ponto da tela",
+        "parameters": {"type": "object", "properties": {"x": {"type": "integer"}}}}}]
+
+    def pedido(self, **extra):
+        return {"tools": self.TOOLS, "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "onde clico?"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}],
+                **extra}
+
+    def test_desligado_a_foto_vai_sem_as_ferramentas(self):
+        self.sobe(modo="ferramenta")
+        codigo, doc = self.post("/v1/chat/completions", self.pedido())
+        self.assertEqual(codigo, 200, doc)
+        self.assertNotIn("clicar", self.chamada()["sistema"] or "")
+        escolha = doc["choices"][0]
+        self.assertEqual(escolha["finish_reason"], "stop", "sem o shim, o bloco é só texto")
+
+    def test_ligado_no_pedido_a_foto_e_as_ferramentas_vao_juntas(self):
+        self.sobe(modo="ferramenta")
+        codigo, doc = self.post("/v1/chat/completions", self.pedido(ferramentas_com_imagem=True))
+        self.assertEqual(codigo, 200, doc)
+        c = self.chamada()
+        self.assertIn("clicar", c["sistema"])
+        argv = c["argv"]
+        self.assertEqual(argv[argv.index("--tools") + 1], "", "o modelo não ganha ferramenta própria")
+        self.assertEqual(argv[argv.index("--input-format") + 1], "stream-json")
+        blocos = json.loads(c["stdin"])["message"]["content"]
+        # as mesmas marcas de papel do shim em texto
+        self.assertEqual([b.get("text", "<imagem>") for b in blocos], ["[user]", "onde clico?", "<imagem>"])
+        escolha = doc["choices"][0]
+        self.assertEqual(escolha["finish_reason"], "tool_calls")
+        chamada = escolha["message"]["tool_calls"][0]["function"]
+        self.assertEqual(chamada["name"], "clicar")
+        self.assertEqual(json.loads(chamada["arguments"]), {"imagens": 1})
+
+    def test_servidor_liga_e_o_pedido_desliga(self):
+        self.sobe("--ferramentas-com-imagem", modo="ferramenta")
+        _, doc = self.post("/v1/chat/completions", self.pedido())
+        self.assertEqual(doc["choices"][0]["finish_reason"], "tool_calls")
+        _, doc = self.post("/v1/chat/completions", self.pedido(ferramentas_com_imagem=False))
+        self.assertEqual(doc["choices"][0]["finish_reason"], "stop")
+
+    def test_print_devolvido_pela_ferramenta_fica_no_lugar(self):
+        self.sobe()
+        codigo, doc = self.post("/v1/chat/completions", {
+            "tools": self.TOOLS, "ferramentas_com_imagem": True, "messages": [
+                {"role": "user", "content": "abra o menu"},
+                {"role": "assistant", "content": None, "tool_calls": [{
+                    "id": "call_1", "type": "function",
+                    "function": {"name": "print", "arguments": "{}"}}]},
+                {"role": "tool", "tool_call_id": "call_1", "name": "print", "content": [
+                    {"type": "text", "text": "a tela agora:"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}]})
+        self.assertEqual(codigo, 200, doc)
+        blocos = json.loads(self.chamada()["stdin"])["message"]["content"]
+        ordem = [b["text"] if b["type"] == "text" else "<imagem>" for b in blocos]
+        self.assertEqual(ordem[:3], ["[user]", "abra o menu", "[assistant]"])
+        self.assertTrue(ordem[3].startswith("```tool_calls") and '"print"' in ordem[3], ordem[3])
+        self.assertEqual(ordem[4:], ["[tool result for print]", "a tela agora:", "<imagem>"])
+
+    def test_sem_foto_nada_muda(self):
+        self.sobe()
+        self.post("/v1/chat/completions", {"tools": self.TOOLS, "ferramentas_com_imagem": True,
+                                           "messages": [{"role": "user", "content": "oi"}]})
+        c = self.chamada()
+        self.assertNotIn("--input-format", c["argv"])
+        self.assertIn("clicar", c["sistema"])
+
+
 class Cancelamento(Base):
     def test_delete_mata_o_claude_do_ticket(self):
         self.sobe("--timeout", "2", modo="demora")
@@ -721,7 +856,7 @@ class Andamento(Base):
 
     def test_ticket_conta_raciocinio_e_resposta_e_aprende_a_media(self):
         d = tempfile.mkdtemp(prefix="teste-medias-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        self.addCleanup(apagar, d)
         medias = os.path.join(d, "medias.json")
         self.sobe("--timeout", "1", "--medias", medias)
         doc = self._ticket()
@@ -777,7 +912,7 @@ class VariosEnderecos(unittest.TestCase):
         parar = threading.Event()
         # 192.0.2.1 (TEST-NET-1) não existe nesta máquina: fica pendente sem derrubar os outros
         addr = f"127.0.0.1:{portas[0]},127.0.0.2:{portas[1]},192.0.2.1:{portas[0]}"
-        t = threading.Thread(target=arauto.main, args=(["--addr", addr, "--claude", "/bin/false"], parar), daemon=True)
+        t = threading.Thread(target=arauto.main, args=(["--addr", addr, "--claude", os.devnull if os.name == "nt" else "/bin/false"], parar), daemon=True)
         t.start()
         try:
             for host, porta in (("127.0.0.1", portas[0]), ("127.0.0.2", portas[1])):
@@ -794,6 +929,244 @@ class VariosEnderecos(unittest.TestCase):
             parar.set()
             t.join(10)
         self.assertFalse(t.is_alive(), "main não encerrou com o evento parar")
+
+
+class SessaoRetomar(Base):
+    """sessao=retomar: a conversa continua na sessão que o próprio CLI
+    guardou, e só a mensagem nova vai. De fábrica (nova), nada muda."""
+
+    def todas(self, codex=False):
+        caminho = (self.log_codex if codex else self.log) + ".todas"
+        if not os.path.exists(caminho):
+            return []
+        with open(caminho) as f:
+            return [json.loads(l) for l in f if l.strip()]
+
+    def fala(self, texto, cid="c1", **extra):
+        codigo, doc = self.post("/v1/chat/completions", {
+            "conversa_id": cid, "messages": [{"role": "user", "content": texto}], **extra})
+        self.assertEqual(codigo, 200, doc)
+        return doc
+
+    def test_de_fabrica_cada_pergunta_e_uma_sessao_que_nao_fica(self):
+        self.sobe()
+        self.fala("primeira")
+        doc = self.fala("segunda")
+        c = self.chamada()
+        self.assertIn("--no-session-persistence", c["argv"])
+        self.assertNotIn("--resume", c["argv"])
+        self.assertIn("primeira", c["stdin"], "sem retomar, o histórico vai no prompt")
+        self.assertFalse(doc["arauto"]["sessao_retomada"])
+
+    def test_retomar_continua_a_sessao_do_claude(self):
+        self.sobe()
+        a = self.fala("primeira", sessao="retomar")
+        c1 = self.chamada()
+        self.assertNotIn("--no-session-persistence", c1["argv"])
+        self.assertNotIn("--resume", c1["argv"])
+        self.assertFalse(a["arauto"]["sessao_retomada"])
+        b = self.fala("segunda", sessao="retomar")
+        c2 = self.chamada()
+        self.assertEqual(c2["argv"][c2["argv"].index("--resume") + 1], a["arauto"]["sessao"])
+        self.assertEqual(c2["stdin"], "segunda", "só a mensagem nova: o resto a sessão já tem")
+        self.assertTrue(b["arauto"]["sessao_retomada"])
+        self.assertEqual(b["arauto"]["sessao"], a["arauto"]["sessao"])
+        # pasta fixa ao lado do histórico: a sessão sobrevive a reiniciar o arauto
+        fixa = os.path.join(os.path.dirname(self.db), "sessoes")
+        # realpath: no macOS o /var do tempfile é um link para /private/var
+        self.assertEqual(os.path.normcase(os.path.realpath(c1["cwd"])), os.path.normcase(os.path.realpath(fixa)))
+        self.assertEqual(c2["cwd"], c1["cwd"])
+
+    def test_servidor_retomar_e_pergunta_avulsa_continua_igual(self):
+        self.sobe("--sessao", "retomar")
+        codigo, _ = self.post("/v1/chat/completions", {"messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 200)
+        self.assertIn("--no-session-persistence", self.chamada()["argv"])
+        self.fala("primeira")
+        self.fala("segunda")
+        self.assertIn("--resume", self.chamada()["argv"])
+        # e o pedido desliga numa chamada
+        self.fala("terceira", sessao="nova")
+        self.assertIn("--no-session-persistence", self.chamada()["argv"])
+
+    def test_retomar_sem_conversa_e_modo_desconhecido_sao_400(self):
+        self.sobe()
+        codigo, doc = self.post("/v1/chat/completions", {"sessao": "retomar",
+                                                         "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 400, doc)
+        self.assertIn("conversa_id", doc["error"]["message"])
+        codigo, _ = self.post("/v1/chat/completions", {"sessao": "eterna", "conversa_id": "x",
+                                                       "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 400)
+        self.assertFalse(os.path.exists(self.log), "nenhum CLI podia ter subido")
+
+    def test_sessao_que_sumiu_volta_ao_historico_numa_nova(self):
+        self.sobe()
+        a = self.fala("primeira", sessao="retomar")
+        os.environ["FALSO_MODO"] = "sessao-sumiu"
+        b = self.fala("segunda", sessao="retomar")
+        tentativas = self.todas()[-2:]
+        self.assertIn("--resume", tentativas[0]["argv"])
+        self.assertNotIn("--resume", tentativas[1]["argv"])
+        self.assertIn("primeira", tentativas[1]["stdin"], "a sessão nova leva o histórico do arauto")
+        self.assertFalse(b["arauto"]["sessao_retomada"])
+        self.assertNotEqual(b["arauto"]["sessao"], a["arauto"]["sessao"])
+        os.environ["FALSO_MODO"] = "ok"
+        self.fala("terceira", sessao="retomar")
+        c = self.chamada()
+        self.assertEqual(c["argv"][c["argv"].index("--resume") + 1], b["arauto"]["sessao"])
+        self.assertEqual(c["stdin"], "terceira")
+
+    def test_teto_de_turnos_comeca_outra_sessao(self):
+        self.sobe("--sessao", "retomar", "--sessao-max-turnos", "2")
+        self.fala("um")
+        self.fala("dois")
+        self.assertIn("--resume", self.chamada()["argv"])
+        self.fala("três")
+        c = self.chamada()
+        self.assertNotIn("--resume", c["argv"], "dois turnos na sessão: a terceira começa outra")
+        self.assertIn("um", c["stdin"])
+        self.fala("quatro", sessao_max_turnos=0)
+        self.assertIn("--resume", self.chamada()["argv"], "o pedido tira o teto")
+
+    def test_conversa_que_andou_sem_a_sessao_nao_e_retomada(self):
+        self.sobe()
+        self.fala("primeira", sessao="retomar")
+        self.fala("segunda")  # sessao=nova: a sessão do CLI não viu esta
+        self.fala("terceira", sessao="retomar")
+        c = self.chamada()
+        self.assertNotIn("--resume", c["argv"])
+        self.assertIn("segunda", c["stdin"])
+
+    def test_codex_retoma_com_exec_resume(self):
+        self.sobe()
+        a = self.fala("primeira", sessao="retomar", model="gpt-6.2-sol")
+        c1 = self.chamada_codex()
+        self.assertNotIn("--ephemeral", c1["argv"])
+        self.assertNotIn("resume", c1["argv"])
+        os.environ["FALSO_TURNOS_DA_SESSAO"] = "2"
+        self.addCleanup(os.environ.pop, "FALSO_TURNOS_DA_SESSAO", None)
+        b = self.fala("segunda", sessao="retomar", model="gpt-6.2-sol")
+        self.assertEqual((b["usage"]["prompt_tokens"], b["usage"]["completion_tokens"]), (100, 7),
+                         "o codex informa a sessão inteira; a pergunta é só a diferença")
+        c2 = self.chamada_codex()
+        self.assertEqual(c2["argv"][-2:], ["resume", a["arauto"]["sessao"]])
+        self.assertEqual(c2["stdin"], "segunda")
+        self.assertTrue(b["arauto"]["sessao_retomada"])
+        fixa = os.path.join(os.path.dirname(self.db), "sessoes")
+        self.assertEqual(os.path.normcase(os.path.realpath(c2["argv"][c2["argv"].index("-C") + 1])),
+                         os.path.normcase(os.path.realpath(fixa)))
+
+    def test_trocar_de_provedor_comeca_outra_sessao(self):
+        self.sobe("--sessao", "retomar")
+        self.fala("primeira")
+        self.fala("segunda", model="gpt-6.2-sol")
+        c = self.chamada_codex()
+        self.assertNotIn("resume", c["argv"])
+        self.assertIn("primeira", c["stdin"])
+        self.fala("terceira", model="gpt-6.2-sol")
+        self.assertIn("resume", self.chamada_codex()["argv"])
+
+    def test_duas_perguntas_juntas_nao_retomam_a_mesma_sessao(self):
+        self.sobe("--sessao", "retomar")
+        self.fala("primeira")
+        os.environ["FALSO_ESPERA"] = "1"
+        resultados = []
+        ts = [threading.Thread(target=lambda t=t: resultados.append(self.fala(t))) for t in ("a", "b")]
+        for t in ts:
+            t.start()
+        for t in ts:
+            t.join(30)
+        self.assertEqual(len(resultados), 2)
+        retomadas = [c for c in self.todas()[-2:] if "--resume" in c["argv"]]
+        self.assertEqual(len(retomadas), 1, "só uma das duas continua a sessão; a outra vai numa nova")
+
+    def test_ambiente_com_modo_desconhecido_nao_sobe(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ARAUTO_SESSAO": "eterna"}), \
+                mock.patch("sys.stderr", new_callable=__import__("io").StringIO):
+            with self.assertRaises(SystemExit):
+                arauto.flags([])
+
+    def test_apagar_a_conversa_esquece_a_sessao(self):
+        self.sobe()
+        self.fala("primeira", cid="c9", sessao="retomar")
+        self.assertIsNotNone(self.ponte.memoria.sessao_cli("c9")[0])
+        req = urllib.request.Request(self.base + "/v1/conversas/c9", method="DELETE")
+        with urllib.request.urlopen(req, timeout=10) as r:
+            self.assertEqual(r.status, 200)
+        self.assertIsNone(self.ponte.memoria.sessao_cli("c9")[0])
+
+    def test_run_tambem_retoma(self):
+        self.sobe()
+        _, a = self.post("/run", {"prompt": "primeira", "conversa_id": "r1", "sessao": "retomar"})
+        self.assertTrue(a["ok"], a)
+        _, b = self.post("/run", {"prompt": "segunda", "conversa_id": "r1", "sessao": "retomar"})
+        self.assertTrue(b["sessao_retomada"])
+        self.assertEqual(self.chamada()["stdin"], "segunda")
+
+    def test_foto_na_sessao_retomada_vai_so_a_nova(self):
+        self.sobe()
+        self.fala("primeira", sessao="retomar")
+        codigo, doc = self.post("/v1/chat/completions", {"conversa_id": "c1", "sessao": "retomar", "messages": [
+            {"role": "user", "content": [{"type": "text", "text": "e esta foto?"},
+                                         {"type": "image_url", "image_url": {"url": "data:image/png;base64," + PNG}}]}]})
+        self.assertEqual(codigo, 200, doc)
+        c = self.chamada()
+        self.assertIn("--resume", c["argv"])
+        blocos = json.loads(c["stdin"])["message"]["content"]
+        self.assertEqual([b.get("text", "<imagem>") for b in blocos], ["e esta foto?", "<imagem>"])
+        self.assertTrue(doc["arauto"]["sessao_retomada"])
+
+
+class ConfEPid(unittest.TestCase):
+    """O que o iniciar.bat usa no Windows, onde não há bash para ler o
+    arauto.conf nem SIGTERM para encerrar."""
+
+    def test_conf_preenche_o_ambiente_sem_sobrescrever(self):
+        d = tempfile.mkdtemp(prefix="teste-conf-")
+        self.addCleanup(apagar, d)
+        conf = os.path.join(d, "arauto.conf")
+        with open(conf, "w", encoding="utf-8") as f:
+            f.write("# comentário\nARAUTO_MODELO=opus\nARAUTO_ESFORCO=high\nARAUTO_TOKEN=\n"
+                    "OUTRA_COISA=x\n  ARAUTO_PARALELAS = 5 \r\n")
+        from unittest import mock
+        with mock.patch.dict(os.environ, {"ARAUTO_ESFORCO": "low"}):
+            os.environ.pop("ARAUTO_MODELO", None)
+            os.environ.pop("ARAUTO_TOKEN", None)
+            cfg = arauto.flags(["--conf", conf, "--db", os.path.join(d, "x.db")])
+            self.assertEqual(cfg.modelo, "opus")
+            self.assertEqual(cfg.esforco, "low", "o ambiente vence o arquivo")
+            self.assertEqual(cfg.paralelas, 5)
+            self.assertEqual(cfg.token, "", "valor vazio não vira configuração")
+            self.assertNotIn("OUTRA_COISA", os.environ)
+            # e a linha de comando vence os dois
+            self.assertEqual(arauto.flags(["--conf", conf, "-m", "haiku"]).modelo, "haiku")
+
+    def test_apagar_o_pid_encerra(self):
+        import socket
+        s = socket.socket()
+        s.bind(("127.0.0.1", 0))
+        porta = s.getsockname()[1]
+        s.close()
+        d = tempfile.mkdtemp(prefix="teste-pid-")
+        self.addCleanup(apagar, d)
+        pid = os.path.join(d, "arauto.pid")
+        t = threading.Thread(target=arauto.main, daemon=True, args=([
+            "--addr", f"127.0.0.1:{porta}", "--claude", os.path.join(d, "nao-existe"),
+            "--db", os.path.join(d, "a.db"), "--pid", pid],))
+        t.start()
+        for _ in range(100):
+            if os.path.exists(pid):
+                break
+            time.sleep(0.05)
+        else:
+            self.fail("o arquivo do pid não apareceu")
+        with open(pid) as f:
+            self.assertEqual(f.read().strip(), str(os.getpid()))
+        os.unlink(pid)
+        t.join(10)
+        self.assertFalse(t.is_alive(), "o arauto não encerrou quando o pid sumiu")
 
 
 class Formato(unittest.TestCase):
@@ -870,7 +1243,7 @@ class Codex(Base):
         self.assertNotIn(segredo, " ".join(argv))
         self.assertIn(segredo, c["stdin"])
         self.assertIn(segredo, c["sistema"])
-        self.assertEqual(c["modo_arq"], 0o600, oct(c["modo_arq"]))
+        self.assertSoDoDono(c["modo_arq"])
         self.assertEqual(argv[argv.index("--sandbox") + 1], "read-only")
         for f in ("--json", "--ephemeral", "--ignore-user-config", "--skip-git-repo-check"):
             self.assertIn(f, argv)
@@ -915,7 +1288,7 @@ class Codex(Base):
         self.assertEqual(codigo, 200, doc)
         c = self.chamada_codex()
         self.assertEqual(len(c["imagens"]), 1)
-        self.assertEqual(c["imagens"][0]["modo"], 0o600)
+        self.assertSoDoDono(c["imagens"][0]["modo"])
         self.assertIn("que é isso?", c["stdin"])
         self.assertIn("[imagem 1 anexada]", c["stdin"])
         # as imagens somem quando a chamada termina
@@ -923,7 +1296,7 @@ class Codex(Base):
 
     def test_andamento_conta_eventos_do_codex(self):
         d = tempfile.mkdtemp(prefix="teste-medias-")
-        self.addCleanup(lambda: subprocess.run(["rm", "-rf", d]))
+        self.addCleanup(apagar, d)
         self.sobe("--medias", os.path.join(d, "medias.json"))
         codigo, doc = self.oi(model="gpt-6.2-sol", progresso_rotulo="teste-codex")
         self.assertEqual(codigo, 200, doc)
@@ -994,6 +1367,53 @@ class Seguranca(Base):
         self.sobe("--token", "segredo")
         codigo, _ = self.post("/run", {"prompt": "oi"}, {"Authorization": "Bearer s"})
         self.assertEqual(codigo, 401)
+
+    @unittest.skipUnless(os.name == "nt", "o cmd.exe só existe no Windows")
+    def test_modelo_nao_vira_comando_no_cmd_do_windows(self):
+        """O `claude.cmd` do npm só abre pelo cmd.exe, que lê a linha de novo. O
+        nome do modelo vem do pedido: com aspas e `&` ele abriria um programa."""
+        self.sobe()
+        alvo = os.path.join(tempfile.mkdtemp(prefix="teste-cmd-"), "invadido.txt")
+        self.addCleanup(apagar, os.path.dirname(alvo))
+        for modelo in (f'sonnet" & echo x > "{alvo}" & "', "sonnet&calc", "sonnet%PATH%"):
+            codigo, doc = self.post("/v1/chat/completions", {
+                "model": modelo, "messages": [{"role": "user", "content": "oi"}]})
+            self.assertEqual(codigo, 502, (modelo, doc))
+            self.assertIn("cmd.exe", doc["error"]["message"])
+        self.assertFalse(os.path.exists(alvo), "o cmd.exe executou o que veio no nome do modelo")
+        self.assertFalse(os.path.exists(self.log), "o claude não podia ter sido chamado")
+        # um nome comum continua passando
+        codigo, _ = self.post("/v1/chat/completions", {"model": "claude-opus-5-5[1m]",
+                                                       "messages": [{"role": "user", "content": "oi"}]})
+        self.assertEqual(codigo, 200)
+
+
+class LinhaDoCmd(unittest.TestCase):
+    """A leitura que o arauto faz da linha antes de entregá-la ao cmd.exe."""
+
+    def test_o_argv_de_sempre_passa(self):
+        sistema = os.path.join(tempfile.gettempdir(), "sistema-abc.txt")
+        for argv in (["claude.cmd", "-p", "--setting-sources", "", "--tools", "", "--model", "sonnet"],
+                     ["codex.cmd", "exec", "-c", f"model_instructions_file={json.dumps(sistema)}",
+                      "-c", 'web_search="disabled"', "-m", "gpt-6.2-sol"],
+                     [r"C:\Program Files (x86)\nodejs\claude.cmd", "-p", "--model", "claude-opus-5-5[1m]"]):
+            self.assertTrue(arauto.linha_segura_para_cmd(argv), argv)
+
+    def test_o_que_o_cmd_leria_como_comando_e_recusado(self):
+        for ruim in ('a" & calc & "', "a&calc", "a|calc", "a>x", "a^&b", "%PATH%", "!x!",
+                     "a\nb", 'x" ^"'):
+            self.assertFalse(arauto.linha_segura_para_cmd(["claude.cmd", "--model", ruim]), ruim)
+
+    def test_entre_aspas_e_texto(self):
+        # Com espaço o argumento vai entre aspas, e ali `&` e `|` são texto para o
+        # cmd.exe: chega ao CLI como veio (e ele recusa o modelo, se for o caso).
+        for texto in ("a & calc", "a | b"):
+            self.assertTrue(arauto.linha_segura_para_cmd(["claude.cmd", "--model", texto]), texto)
+
+    def test_so_o_cmd_e_conferido(self):
+        self.assertEqual(arauto.precisa_de_cmd(r"C:\x\claude.CMD"), os.name == "nt")
+        self.assertFalse(arauto.precisa_de_cmd(r"C:\x\claude.exe"))
+        self.assertFalse(arauto.precisa_de_cmd("/usr/bin/claude"))
 
 
 class FalsoOllama(BaseHTTPRequestHandler):
@@ -1585,7 +2005,7 @@ class Historico(Base):
         self.assertIn("pergunta um", c["entrada"])
         self.assertTrue(c["resposta"].startswith("RESPOSTA:"))
         self.assertEqual(c["custo_usd"], 0.0042)
-        self.assertEqual(stat.S_IMODE(os.stat(self.db).st_mode), 0o600)
+        self.assertSoDoDono(stat.S_IMODE(os.stat(self.db).st_mode))
 
     def test_conversa_e_lembrada_na_pergunta_seguinte(self):
         self.sobe()
@@ -1694,7 +2114,7 @@ class Historico(Base):
         self.post("/v1/chat/completions", {"conversa_id": "c4", "messages": [{"role": "user", "content": "oi"}]})
         saida = os.path.join(os.path.dirname(self.db), "export.json")
         self.assertEqual(arauto.main(["--db", self.db, "--exportar", saida]), 0)
-        self.assertEqual(stat.S_IMODE(os.stat(saida).st_mode), 0o600)
+        self.assertSoDoDono(stat.S_IMODE(os.stat(saida).st_mode))
         with open(saida) as f:
             doc = json.load(f)
         self.assertEqual(doc["formato"], "arauto-historico")

@@ -44,6 +44,21 @@ ARAUTO_QUADROS_VIDEO=8
 # Teto de um pedido em MB, contando fotos e vídeos em base64.
 ARAUTO_MAX_CORPO_MB=64
 
+# Foto ou vídeo junto com function-calling (as `tools` do cliente). 0 = a mídia
+# vai sem as ferramentas (o padrão); 1 = vão as duas, para um agente que olha a
+# tela e pede o próximo passo. O pedido escolhe por chamada com o campo
+# "ferramentas_com_imagem" (true/false).
+ARAUTO_FERRAMENTAS_COM_IMAGEM=0
+
+# Conversas (conversa_id) no claude/codex. nova = um processo por pergunta,
+# sem sessão no disco, com o histórico no prompt (o padrão). retomar = a conversa
+# continua na sessão que o próprio CLI guardou, e só a mensagem nova vai; bom
+# para agente de vários passos. O pedido escolhe com o campo "sessao".
+ARAUTO_SESSAO=nova
+# Com retomar: depois de tantas perguntas numa sessão, começa outra (levando o
+# histórico), para o modelo não se perder. 0 = sem teto.
+ARAUTO_SESSAO_MAX_TURNOS=0
+
 # Quanto um pedido longo (que virou ticket) pode rodar, em segundos (padrão 1800).
 ARAUTO_JOB_TETO=1800
 

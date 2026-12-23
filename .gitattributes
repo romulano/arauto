@@ -1,0 +1,4 @@
+# O cmd.exe se perde em .bat com fim de linha LF (rótulos e goto), e o bash em
+# .sh com CRLF: cada um fica com o seu, em qualquer sistema que clonar.
+*.bat text eol=crlf
+*.sh text eol=lf

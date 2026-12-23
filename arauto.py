@@ -64,6 +64,68 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 VERSAO = "1.3"
 
+# Windows. Três coisas mudam lá, e só lá:
+#
+#  - O `claude` e o `codex` que o npm instala são `claude.cmd`/`codex.cmd`. O
+#    Popen não os acha pelo nome curto (só completa `.exe`): o caminho sai do
+#    `shutil.which`, que conhece o PATHEXT.
+#  - Um `.cmd` só abre pelo cmd.exe, que lê a linha de comando de novo — e ali
+#    `&`, `|`, `<`, `>`, `^` fora de aspas e `%` em qualquer lugar são comando,
+#    não texto. O prompt não passa por lá (vai pelo stdin), mas o nome do modelo
+#    vem do pedido: `sonnet" & calc & "` viraria um programa aberto na máquina.
+#    Antes de abrir um `.cmd`, a linha é lida como o cmd.exe a leria, e qualquer
+#    um desses caracteres recusa a chamada.
+#  - Não há grupo de processos POSIX: quem leva a árvore inteira (o cmd.exe do
+#    `.cmd`, o node e o que ele abriu) é o `taskkill /T`.
+WINDOWS = os.name == "nt"
+SEM_JANELA = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def executavel(cli):
+    """O arquivo que o sistema abriria para `cli` (no Windows, com o .exe/.cmd
+    do PATHEXT). Sem achar, o próprio nome — e o Popen diz que não existe."""
+    return shutil.which(cli) or cli
+
+
+def precisa_de_cmd(caminho):
+    return WINDOWS and caminho.lower().endswith((".cmd", ".bat"))
+
+
+def linha_segura_para_cmd(argv):
+    """A linha que o cmd.exe vai ler não tem nada que ele interprete? Ele troca
+    de "dentro/fora de aspas" a cada `"` (sem escape), expande `%…%` e `!…!` em
+    qualquer lugar e trata `& | < > ^` como comando fora das aspas."""
+    linha = subprocess.list2cmdline(argv)
+    if any(c in linha for c in "%!\r\n\x00"):
+        return False
+    dentro = False
+    for c in linha:
+        if c == '"':
+            dentro = not dentro
+        elif not dentro and c in "&|<>^":
+            return False
+    return True
+
+
+class RecusaCmd(Exception):
+    """Um argumento que o cmd.exe leria como comando: a chamada não sobe."""
+
+
+def preparar_argv(argv):
+    """O argv pronto para o Popen: o executável resolvido e, no Windows, a
+    conferência da linha quando ele é um `.cmd`."""
+    argv = [executavel(argv[0]), *argv[1:]]
+    if precisa_de_cmd(argv[0]) and not linha_segura_para_cmd(argv):
+        raise RecusaCmd("recusei abrir o CLI: o pedido traz um caractere que o cmd.exe do Windows "
+                        "leria como comando (& | < > ^ % ! ou aspas); confira o nome do modelo")
+    return argv
+
+
+def opcoes_de_processo():
+    """Sessão própria no POSIX (o grupo é morto de uma vez); no Windows, sem
+    janela de console piscando para cada chamada."""
+    return {"creationflags": SEM_JANELA} if WINDOWS else {"start_new_session": True}
+
 # O corpo de uma requisição do analista é grande — o contexto do mundo somado
 # aos achados chega a dezenas de KB — mas não é ilimitado: o `max_prompt_chars`
 # dele corta em 60 mil caracteres antes de sair. Oito MiB é folga de sobra e
@@ -256,9 +318,11 @@ def ler_uso(claude, ttl=USO_TTL_S):
         if _uso["doc"] is not None and time.time() - _uso["t"] < ttl:
             return dict(_uso["doc"], cache=True)
         p = subprocess.run(
-            [claude, "-p", "/usage", "--output-format", "json", "--no-session-persistence",
-             "--strict-mcp-config", "--setting-sources", "", "--tools", ""],
-            capture_output=True, text=True, timeout=90, stdin=subprocess.DEVNULL)
+            preparar_argv([claude, "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+                           "--strict-mcp-config", "--setting-sources", "", "--tools", ""]),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=90,
+            stdin=subprocess.DEVNULL,
+            creationflags=SEM_JANELA)
         try:
             texto = str(json.loads(p.stdout).get("result") or "")
         except ValueError:
@@ -324,6 +388,8 @@ class Resultado:
         # function-calling nativo (APIs compatíveis com a OpenAI): os tool_calls
         # que a API devolveu, já no formato que o cliente espera
         self.tool_calls = None
+        # sessao=retomar: a chamada continuou a sessão do CLI desta conversa
+        self.retomada = False
 
 
 class Progresso:
@@ -505,8 +571,22 @@ CREATE TABLE IF NOT EXISTS chamadas (
 );
 CREATE INDEX IF NOT EXISTS chamadas_criada ON chamadas(criada);
 CREATE INDEX IF NOT EXISTS chamadas_conversa ON chamadas(conversa_id);
+CREATE TABLE IF NOT EXISTS sessoes_cli (
+    conversa_id TEXT PRIMARY KEY,
+    provedor TEXT NOT NULL,
+    sessao TEXT NOT NULL,
+    turnos INTEGER NOT NULL,
+    mensagens INTEGER NOT NULL,
+    usada REAL NOT NULL,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0
+);
 """
 RE_CONVERSA = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+# Como a conversa chega ao CLI. `nova` (o de sempre): um processo por pergunta,
+# sem sessão no disco, com o histórico do arauto no prompt. `retomar`: a
+# conversa continua na sessão que o próprio claude/codex guardou.
+MODOS_SESSAO = ("nova", "retomar")
 
 
 def caminho_db_padrao():
@@ -533,6 +613,10 @@ class Memoria:
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(ESQUEMA)
+            colunas = {l[1] for l in self.db.execute("PRAGMA table_info(sessoes_cli)")}
+            for c in ("tokens_in", "tokens_out"):
+                if c not in colunas:
+                    self.db.execute(f"ALTER TABLE sessoes_cli ADD COLUMN {c} INTEGER NOT NULL DEFAULT 0")
             self.db.execute("PRAGMA user_version=1")
 
     def fechar(self):
@@ -583,6 +667,29 @@ class Memoria:
                 self.db.execute("ROLLBACK")
                 raise
 
+    # sessao=retomar: a sessão do CLI (claude/codex) que continua cada conversa.
+    # `mensagens` é quantas a conversa tinha quando a sessão foi usada pela
+    # última vez: se a conversa andou sem ela (uma chamada com sessao=nova no
+    # meio, ou com historico: false), a sessão ficou para trás e não é retomada.
+
+    def sessao_cli(self, conversa_id):
+        with self.lock:
+            s = self.db.execute("SELECT * FROM sessoes_cli WHERE conversa_id=?", (conversa_id,)).fetchone()
+            n = self.db.execute("SELECT COUNT(*) FROM mensagens WHERE conversa_id=?",
+                                (conversa_id,)).fetchone()[0]
+        return (dict(s) if s else None), n
+
+    def guardar_sessao_cli(self, conversa_id, provedor, sessao, turnos, mensagens, tokens_in=0, tokens_out=0):
+        with self.lock:
+            self.db.execute(
+                "INSERT OR REPLACE INTO sessoes_cli (conversa_id, provedor, sessao, turnos, mensagens, usada,"
+                " tokens_in, tokens_out) VALUES (?,?,?,?,?,?,?,?)",
+                (conversa_id, provedor, sessao, turnos, mensagens, time.time(), tokens_in, tokens_out))
+
+    def esquecer_sessao_cli(self, conversa_id):
+        with self.lock:
+            self.db.execute("DELETE FROM sessoes_cli WHERE conversa_id=?", (conversa_id,))
+
     def conversas(self, limite=50):
         with self.lock:
             linhas = self.db.execute(
@@ -609,6 +716,7 @@ class Memoria:
                 n = self.db.execute("DELETE FROM conversas WHERE id=?", (conversa_id,)).rowcount
                 self.db.execute("DELETE FROM mensagens WHERE conversa_id=?", (conversa_id,))
                 self.db.execute("DELETE FROM chamadas WHERE conversa_id=?", (conversa_id,))
+                self.db.execute("DELETE FROM sessoes_cli WHERE conversa_id=?", (conversa_id,))
                 self.db.execute("COMMIT")
             except Exception:
                 self.db.execute("ROLLBACK")
@@ -677,6 +785,9 @@ class Ponte:
         self.vaga = threading.BoundedSemaphore(cfg.paralelas)
         self.lock = threading.Lock()
         self.em_voo = 0
+        # sessões do CLI retomadas neste momento: duas perguntas da mesma
+        # conversa ao mesmo tempo não continuam a mesma sessão em paralelo
+        self.sessoes_em_uso = set()
         self.chamadas = 0
         self.falhas = 0
         self.custo = 0.0
@@ -698,7 +809,7 @@ class Ponte:
         self.medias_arq = getattr(cfg, "medias", None) or os.path.join(os.path.dirname(os.path.abspath(__file__)), "progresso.json")
         self.medias_lock = threading.Lock()
         try:
-            with open(self.medias_arq) as f:
+            with open(self.medias_arq, encoding="utf-8") as f:
                 self.medias = json.load(f)
         except (OSError, ValueError):
             self.medias = {}
@@ -726,11 +837,22 @@ class Ponte:
             self.medias[pr.chave] = m
             try:
                 tmp = self.medias_arq + ".tmp"
-                with open(tmp, "w") as f:
+                with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(self.medias, f, indent=1)
                 os.replace(tmp, self.medias_arq)
             except OSError as e:
                 log(f"não consegui salvar as médias de progresso: {e}")
+
+    def dir_sessoes(self):
+        """cwd das chamadas com sessao=retomar. O claude guarda a sessão por
+        pasta de trabalho, e a temporária de cada arauto muda a cada vez que ele
+        sobe: numa pasta fixa (ao lado do histórico), a conversa continua
+        depois de reiniciar."""
+        if not self.dir_proprio:
+            return self.dir
+        pasta = os.path.join(os.path.dirname(os.path.abspath(self.cfg.db)), "sessoes")
+        os.makedirs(pasta, mode=0o700, exist_ok=True)
+        return pasta
 
     def fechar(self):
         if self.dir_proprio:
@@ -748,7 +870,9 @@ class Ponte:
     @staticmethod
     def versao_de(cli):
         try:
-            p = subprocess.run([cli, "--version"], capture_output=True, text=True, timeout=20)
+            p = subprocess.run(preparar_argv([cli, "--version"]), capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", timeout=20,
+                               stdin=subprocess.DEVNULL, creationflags=SEM_JANELA)
             return p.stdout.strip() or p.stderr.strip()
         except Exception as e:  # noqa: BLE001 — qualquer falha aqui é "não achei o CLI"
             return f"indisponível: {e}"
@@ -758,15 +882,15 @@ class Ponte:
         mantém em ~/.codex); sem cache, a lista da tela dele."""
         try:
             with open(os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"),
-                                   "models_cache.json")) as f:
+                                   "models_cache.json"), encoding="utf-8") as f:
                 slugs = [m["slug"] for m in json.load(f).get("models") or []
                          if isinstance(m, dict) and modelo_codex(str(m.get("slug") or ""))]
             return slugs or list(MODELOS_CODEX)
-        except (OSError, ValueError, AttributeError, KeyError):
+        except (OSError, ValueError, AttributeError, KeyError):  # ValueError cobre UnicodeDecodeError
             return list(MODELOS_CODEX)
 
     def argv(self, sistema_arq, modelo, permissao, turnos, negadas, ferramentas, esforco, stream=False,
-             parcial=False):
+             parcial=False, persistir=False, retomar=""):
         # Com foto ou vídeo a mensagem vai como JSON (blocos de imagem) pelo stdin.
         # Com andamento, a saída vem em eventos, com os pedaços conforme saem.
         saida = (["--input-format", "stream-json"] if stream else []) + (
@@ -784,14 +908,17 @@ class Ponte:
             "--max-turns", str(turnos),
             # Sessão não persiste: são perguntas de uma rodada só, e guardar
             # cada uma no disco encheria ~/.claude de conversas que ninguém vai
-            # retomar. As três seguintes desligam o que o operador configurou
-            # para SI e que aqui só adicionaria variação: MCP de outros
-            # projetos, slash commands, settings de usuário.
-            "--no-session-persistence",
+            # retomar. (A exceção é sessao=retomar, que é justamente retomar.)
+            # As três seguintes desligam o que o operador configurou para SI e
+            # que aqui só adicionaria variação: MCP de outros projetos, slash
+            # commands, settings de usuário.
+            *([] if persistir else ["--no-session-persistence"]),
             "--strict-mcp-config",
             "--disable-slash-commands",
             "--setting-sources", "",
         ]
+        if retomar:
+            a += ["--resume", retomar]
         if modelo:
             a += ["--model", modelo]
         if esforco:
@@ -820,17 +947,20 @@ class Ponte:
             a += ["--disallowed-tools", ",".join(negadas)]
         return a
 
-    def argv_codex(self, instrucoes_arq, modelo, esforco, web=False, imagens=()):
+    def argv_codex(self, instrucoes_arq, modelo, esforco, web=False, imagens=(), persistir=False,
+                   retomar="", cwd=""):
         """`codex exec` com as mesmas garantias do `claude -p`: prompt pelo
         stdin (não há posicional), instruções de sistema por arquivo 0600, sem
         shell nem app nem plugin, sandbox só leitura, sessão que não fica no
         disco e sem a config pessoal do operador (o login continua valendo)."""
         a = [self.cfg.codex, "exec"]
-        # `-i` é variádico: cada um vem antes de uma flag, que encerra a lista
-        for img in imagens:
+        # `-i` é variádico: cada um vem antes de uma flag, que encerra a lista.
+        # Retomando, as imagens são do subcomando `resume` e vão no fim.
+        for img in ([] if retomar else imagens):
             a += ["-i", img]
-        a += ["--json", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config",
-              "--ignore-rules", "--sandbox", "read-only", "-C", self.dir, "-m", modelo]
+        a += ["--json", "--skip-git-repo-check", *([] if persistir else ["--ephemeral"]),
+              "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only",
+              "-C", cwd or self.dir, "-m", modelo]
         # Valores TOML: string JSON é string TOML válida (aspas e escapes iguais)
         if esforco:
             a += ["-c", f"model_reasoning_effort={json.dumps(esforco)}"]
@@ -839,6 +969,11 @@ class Ponte:
         a += ["-c", 'web_search="live"' if web else 'web_search="disabled"']
         for f in CODEX_DESLIGADOS:
             a += ["--disable", f]
+        if retomar:
+            # `codex exec resume <id>`: sem prompt posicional, ele lê do stdin
+            a += ["resume", retomar]
+            for img in imagens:
+                a += ["-i", img]
         return a
 
     def submeter(self, rota, sistema, prompt, **kw):
@@ -927,7 +1062,7 @@ class Ponte:
         """Roda o ffmpeg e devolve (stdout, stderr). Sem ffmpeg, ErroMidia."""
         try:
             p = subprocess.run([self.cfg.ffmpeg, "-hide_banner", *argv], input=entrada,
-                               capture_output=True, timeout=timeout)
+                               capture_output=True, timeout=timeout, creationflags=SEM_JANELA)
         except FileNotFoundError:
             raise ErroMidia(f"este arauto não achou o ffmpeg em {self.cfg.ffmpeg!r} "
                             "(instale ou aponte --ffmpeg)") from None
@@ -1020,7 +1155,7 @@ class Ponte:
 
     def chamar(self, sistema, prompt, *, modelo="", permissao="", turnos=0,
                negadas=None, ferramentas="", timeout=0, esforco="", vivo=None, blocos=None, progresso=None,
-               max_tokens=0, api=None, sem_ferramentas=False, nativo=None, cache_key=""):
+               max_tokens=0, api=None, sem_ferramentas=False, nativo=None, cache_key="", sessao=None):
         cfg = self.cfg
         permissao = permissao or cfg.permissao
         turnos = turnos or cfg.turnos
@@ -1116,6 +1251,7 @@ class Ponte:
             progresso.ultimo = time.time()
 
         sistema_arq = ""
+        reservada = ""
         imagens = []
         try:
             if api:
@@ -1130,49 +1266,125 @@ class Ponte:
                 return r
             if sistema.strip():
                 fd, sistema_arq = tempfile.mkstemp(prefix="sistema-", suffix=".txt", dir=self.dir)
-                with os.fdopen(fd, "w") as f:  # mkstemp já cria 0600
+                # UTF-8 sempre: é como o CLI (node) lê. Sem dizer, o Python no
+                # Windows gravaria na página de código local, e acento virava lixo.
+                with os.fdopen(fd, "w", encoding="utf-8") as f:  # mkstemp já cria 0600
                     f.write(sistema)
-            if codex:
-                # O Codex não lê blocos de imagem pelo stdin: cada foto (ou quadro
-                # de vídeo) vira um arquivo 0600 anexado com -i, e o texto marca
-                # onde ela estava para a ordem não se perder.
-                entrada, imagens = self.entrada_codex(prompt, blocos)
-                # sem_ferramentas: function-calling do cliente — o modelo não
-                # executa nada, só pede; quem chamou é que roda a ferramenta.
-                liberadas = [] if sem_ferramentas else (ferramentas or cfg.ferramentas).split(",")
-                argv = self.argv_codex(sistema_arq, modelo, esforco,
-                                       web=bool({"WebSearch", "WebFetch"} & set(liberadas)), imagens=imagens)
-            else:
-                argv = self.argv(sistema_arq, modelo, permissao, turnos, negadas or [],
-                                 "" if sem_ferramentas else (ferramentas or cfg.ferramentas), esforco,
-                                 stream=bool(blocos), parcial=progresso is not None)
-                # Com mídia, o stdin é UMA mensagem de usuário em JSON com os blocos
-                entrada = (json.dumps({"type": "user", "message": {"role": "user", "content": blocos}}) + "\n"
-                           if blocos else prompt)
-            if cfg.verboso:
-                log("argv:", " ".join(argv))
-            saida, erros, codigo, morto = self.rodar(argv, entrada, restante, vivo, progresso)
-            r.dur_ms = int((time.time() - t0) * 1000)
-            r.stdout, r.stderr, r.saida = saida, erros, codigo
-            if codex:
-                self.ler_codex(r, saida, erros, codigo, morto)
-            else:
-                self.ler(r, saida, erros, codigo, morto, restante, stream=bool(blocos) or progresso is not None)
+            # sessao=retomar: a conversa continua na MESMA sessão do CLI (o
+            # claude/codex guarda o que já viu, e só a mensagem nova vai). Só se
+            # a sessão guardada é deste provedor e acompanhou a conversa inteira;
+            # senão, uma sessão nova com o histórico do arauto, como sempre.
+            persistir, resumir, n_antes, turnos_antes = False, "", 0, 0
+            if sessao and self.memoria is not None:
+                persistir = True
+                guardada, n_antes = self.memoria.sessao_cli(sessao["conversa"])
+                maximo = int(sessao.get("max_turnos") or 0)
+                if guardada and guardada["provedor"] == r.provedor and guardada["mensagens"] == n_antes:
+                    if maximo and guardada["turnos"] >= maximo:
+                        log(f"conversa {sessao['conversa']}: a sessão do {r.provedor} chegou a "
+                            f"{guardada['turnos']} turnos (o teto); começo outra com o histórico")
+                    else:
+                        with self.lock:
+                            livre = guardada["sessao"] not in self.sessoes_em_uso
+                            if livre:
+                                self.sessoes_em_uso.add(guardada["sessao"])
+                        if livre:
+                            reservada = resumir = guardada["sessao"]
+                            turnos_antes = guardada["turnos"]
+                        else:
+                            log(f"conversa {sessao['conversa']}: a sessão {guardada['sessao']} está "
+                                "respondendo outra pergunta; esta vai numa sessão nova, com o histórico")
+            prazo_fim = time.time() + restante
+
+            def uma_vez(r, retomar):
+                """Uma subida do CLI. Devolve o motivo da morte (prazo, cliente
+                que sumiu) ou "" — morto não ganha segunda tentativa."""
+                p, b = sessao["novos"]() if retomar else (prompt, blocos)
+                prazo = max(1.0, prazo_fim - time.time())
+                cwd = self.dir_sessoes() if persistir else None
+                if codex:
+                    # O Codex não lê blocos de imagem pelo stdin: cada foto (ou quadro
+                    # de vídeo) vira um arquivo 0600 anexado com -i, e o texto marca
+                    # onde ela estava para a ordem não se perder.
+                    entrada, imgs = self.entrada_codex(p, b)
+                    imagens.extend(imgs)
+                    # sem_ferramentas: function-calling do cliente — o modelo não
+                    # executa nada, só pede; quem chamou é que roda a ferramenta.
+                    liberadas = [] if sem_ferramentas else (ferramentas or cfg.ferramentas).split(",")
+                    argv = self.argv_codex(sistema_arq, modelo, esforco,
+                                           web=bool({"WebSearch", "WebFetch"} & set(liberadas)), imagens=imgs,
+                                           persistir=persistir, retomar=retomar, cwd=cwd or "")
+                else:
+                    argv = self.argv(sistema_arq, modelo, permissao, turnos, negadas or [],
+                                     "" if sem_ferramentas else (ferramentas or cfg.ferramentas), esforco,
+                                     stream=bool(b), parcial=progresso is not None,
+                                     persistir=persistir, retomar=retomar)
+                    # Com mídia, o stdin é UMA mensagem de usuário em JSON com os blocos
+                    entrada = (json.dumps({"type": "user", "message": {"role": "user", "content": b}}) + "\n"
+                               if b else p)
+                if cfg.verboso:
+                    log("argv:", " ".join(argv))
+                saida, erros, codigo, morto = self.rodar(argv, entrada, prazo, vivo, progresso, cwd=cwd)
+                r.stdout, r.stderr, r.saida = saida, erros, codigo
+                if codex:
+                    self.ler_codex(r, saida, erros, codigo, morto)
+                    return morto
+                self.ler(r, saida, erros, codigo, morto, prazo, stream=bool(b) or progresso is not None)
                 # Shim de function-calling: sob contexto grande o modelo às vezes
                 # abre a cerca ```tool_calls e PARA sem o JSON (geração degenerada).
                 # Isso viraria "resposta de texto" e deixaria o cliente (ex.: ARTEX)
                 # sem a chamada esperada — travando o planner num no-op. Como a
                 # falha é intermitente, uma nova tentativa quase sempre resolve.
+                # (Numa sessão retomada, repetir empilharia a mesma pergunta nela:
+                # quem tenta de novo é o chamador, numa sessão nova.)
                 tentativas = 0
-                while (sem_ferramentas and r.ok and not blocos and progresso is None
-                       and "```tool_calls" in r.texto and extrair_tool_calls(r.texto) is None
+                while (not retomar and degenerado(r)
                        and tentativas < 2 and (vivo is None or vivo())):
                     tentativas += 1
                     log(f"shim: bloco tool_calls vazio/degenerado — retentativa {tentativas}")
-                    saida, erros, codigo, morto = self.rodar(argv, entrada, restante, vivo, progresso)
+                    saida, erros, codigo, morto = self.rodar(argv, entrada, max(1.0, prazo_fim - time.time()),
+                                                             vivo, progresso, cwd=cwd)
                     r.stdout, r.stderr, r.saida = saida, erros, codigo
-                    self.ler(r, saida, erros, codigo, morto, restante, stream=False)
-                r.dur_ms = int((time.time() - t0) * 1000)
+                    self.ler(r, saida, erros, codigo, morto, prazo, stream=bool(b))
+                return morto
+
+            def degenerado(r):
+                return (sem_ferramentas and r.ok and progresso is None
+                        and "```tool_calls" in r.texto and extrair_tool_calls(r.texto) is None)
+
+            morto = uma_vez(r, resumir)
+            if resumir and not morto and (not r.ok or degenerado(r)) and (vivo is None or vivo()):
+                # A sessão do CLI sumiu (apagada, outra máquina, CLI atualizado)
+                # ou a retomada falhou: a conversa segue do histórico do arauto,
+                # numa sessão nova. O que a tentativa custou entra na conta.
+                log(f"conversa {sessao['conversa']}: não retomei a sessão {resumir} do {r.provedor} "
+                    f"({primeiras_linhas(r.erro, 1) or 'bloco tool_calls degenerado'}); "
+                    "sigo numa sessão nova, com o histórico")
+                anterior, r = r, Resultado()
+                r.modelo, r.provedor, r.esforco = anterior.modelo, anterior.provedor, anterior.esforco
+                resumir = ""
+                uma_vez(r, "")
+                r.custo += anterior.custo
+            r.dur_ms = int((time.time() - t0) * 1000)
+            if persistir:
+                if r.ok and r.sessao:
+                    # O `codex exec` conta o uso a partir do zero em cada
+                    # processo, e ao retomar o primeiro total que ele vê é o da
+                    # sessão inteira: o que ele chama de uso do turno é a soma de
+                    # todos. O desta pergunta é a diferença para o total guardado.
+                    total_in, total_out = r.tokens_in, r.tokens_out
+                    if codex and resumir:
+                        r.tokens_in = max(0, total_in - int(guardada["tokens_in"] or 0))
+                        r.tokens_out = max(0, total_out - int(guardada["tokens_out"] or 0))
+                    self.memoria.guardar_sessao_cli(sessao["conversa"], r.provedor, r.sessao,
+                                                    turnos_antes + 1 if resumir else 1,
+                                                    n_antes + int(sessao.get("acrescenta") or 0),
+                                                    total_in if codex else 0, total_out if codex else 0)
+                    r.retomada = bool(resumir)
+                else:
+                    # Falhou no meio: a sessão pode ter ficado com uma pergunta
+                    # sem resposta que a conversa do arauto não tem.
+                    self.memoria.esquecer_sessao_cli(sessao["conversa"])
             if r.ok and progresso is not None:
                 self.aprender(progresso)
         except FileNotFoundError:
@@ -1181,10 +1393,16 @@ class Ponte:
                       if codex else
                       f"o CLI do Claude Code não está em {cfg.claude!r} — "
                       "instale-o ou aponte --claude para o caminho certo")
+        except RecusaCmd as e:
+            r.dur_ms = int((time.time() - t0) * 1000)
+            r.erro = str(e)
         except Exception as e:  # noqa: BLE001
             r.dur_ms = int((time.time() - t0) * 1000)
             r.erro = f"{type(e).__name__}: {e}"
         finally:
+            if reservada:
+                with self.lock:
+                    self.sessoes_em_uso.discard(reservada)
             for arq in [sistema_arq, *imagens]:
                 if not arq:
                     continue
@@ -1314,6 +1532,10 @@ class Ponte:
         th = threading.Thread(target=pedir, daemon=True)
         th.start()
         fim = time.time() + timeout
+        # O socket tem o mesmo prazo: às vezes ele estoura antes desta volta
+        # olhar o relógio (no Windows, quase sempre). É o prazo da chamada do
+        # mesmo jeito, e tem de dizer isso, não "TimeoutError: timed out".
+        estourou = f"a chamada passou de {timeout:.0f}s e foi encerrada"
         morto = ""
         while th.is_alive():
             th.join(0.5)
@@ -1322,7 +1544,7 @@ class Ponte:
             if vivo is not None and not vivo():
                 morto = "o cliente desistiu da chamada antes da resposta"
             elif time.time() > fim:
-                morto = f"a chamada passou de {timeout:.0f}s e foi encerrada"
+                morto = estourou
             if morto:
                 for c in conns:
                     try:
@@ -1333,6 +1555,8 @@ class Ponte:
                 return None, b"", morto, None
         for c in conns:
             c.close()
+        if isinstance(caixa.get("erro"), (TimeoutError, socket.timeout)) and time.time() >= fim - 0.5:
+            return None, b"", estourou, None
         return caixa.get("codigo"), caixa.get("corpo") or b"", "", caixa.get("erro")
 
     # ------------------------------------------------- provedores por chave
@@ -1529,16 +1753,17 @@ class Ponte:
             return None
         return sobra
 
-    def rodar(self, argv, prompt, timeout, vivo, progresso=None):
+    def rodar(self, argv, prompt, timeout, vivo, progresso=None, cwd=None):
         """Roda o processo e devolve (stdout, stderr, código, motivo_da_morte).
         Com `progresso`, lê a saída linha a linha enquanto o claude trabalha."""
         p = subprocess.Popen(
-            argv, cwd=self.dir,
+            preparar_argv(argv), cwd=cwd or self.dir,
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             # Sessão própria = grupo de processos próprio. É o que permite matar
             # o `claude` E os filhos dele de uma vez, sem deixar órfão pensando
-            # depois que a resposta já não interessa a ninguém.
-            start_new_session=True,
+            # depois que a resposta já não interessa a ninguém. (No Windows quem
+            # faz isso é o taskkill /T, em matar().)
+            **opcoes_de_processo(),
         )
         morto = ""
         parar = threading.Event()
@@ -1599,6 +1824,16 @@ class Ponte:
 
     @staticmethod
     def matar(p):
+        if WINDOWS:
+            # /T leva a árvore (cmd.exe do .cmd → node → filhos). Enquanto o Popen
+            # não for colhido o pid não é reaproveitado: não há como matar outro.
+            subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True,
+                           stdin=subprocess.DEVNULL, creationflags=SEM_JANELA)
+            try:
+                p.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            return
         try:
             os.killpg(os.getpgid(p.pid), signal.SIGTERM)
         except (ProcessLookupError, PermissionError, OSError):
@@ -1833,7 +2068,10 @@ class Handler(BaseHTTPRequestHandler):
                     "custo_usd": round(p.custo, 6), "uptime_s": int(time.time() - p.inicio),
                     "tickets": len(p.jobs), "job_teto_s": self.cfg.job_teto,
                     "midia": {"imagens": True, "video": shutil.which(self.cfg.ffmpeg) is not None,
-                              "quadros_video": self.cfg.quadros_video, "max_corpo_mb": self.cfg.max_corpo_mb},
+                              "quadros_video": self.cfg.quadros_video, "max_corpo_mb": self.cfg.max_corpo_mb,
+                              "ferramentas_com_imagem": bool(getattr(self.cfg, "ferramentas_com_imagem", False))},
+                    "sessao": {"padrao": getattr(self.cfg, "sessao", "nova"),
+                               "max_turnos": getattr(self.cfg, "sessao_max_turnos", 0)},
                 })
             return
         if rota == "/v1/usage":
@@ -1909,23 +2147,34 @@ class Handler(BaseHTTPRequestHandler):
         cid, ok = self.conversa_de(req)
         if not ok:
             return
+        modo = self.modo_sessao(req, cid)
+        if modo is None:
+            return
         # Com conversa, o cliente manda só a mensagem nova: o que já foi dito
         # vem do histórico, antes dela.
         antigas = self.ponte.memoria.historico(cid) if cid else []
         sistema, prompt = separar(antigas + msgs)
+        # Function-calling (formato OpenAI): o cliente mandou `tools` de função e
+        # espera EXECUTAR ele mesmo o que o modelo pedir. Então o modelo não pode
+        # ter ferramenta própria — ele descreve a chamada num bloco, que a
+        # resposta devolve como tool_calls. Com mídia, de fábrica, as ferramentas
+        # do cliente ficam de fora (caminho de sempre); `ferramentas_com_imagem`
+        # (no pedido, ou --ferramentas-com-imagem no servidor) junta as duas.
+        tools_fn = tools_openai(req)
+        juntar = booleano_de(req, "ferramentas_com_imagem")
+        if juntar is None:
+            juntar = getattr(self.cfg, "ferramentas_com_imagem", False)
         try:
             midia = separar_midia(antigas + msgs)
+            if midia and tools_fn and juntar:
+                midia = separar_midia_com_ferramentas(antigas + msgs)
+            elif midia:
+                tools_fn = []
             blocos, info = (self.ponte.preparar_midia(midia, int(req.get("video_quadros") or 0))
                             if midia else (None, None))
         except ErroMidia as e:
             self.erro(400, str(e))
             return
-        # Function-calling (formato OpenAI): o cliente mandou `tools` de função e
-        # espera EXECUTAR ele mesmo o que o modelo pedir. Então o modelo não pode
-        # ter ferramenta própria — ele descreve a chamada num bloco, que a
-        # resposta devolve como tool_calls. Mídia e function-calling não se
-        # misturam aqui; com mídia, segue o caminho normal.
-        tools_fn = [] if blocos else tools_openai(req)
         self.shim = bool(tools_fn)
         if self.shim:
             sis_hist, prompt = separar_com_ferramentas(antigas + msgs)
@@ -1936,6 +2185,20 @@ class Handler(BaseHTTPRequestHandler):
         if info:
             log(f"/v1/chat/completions com mídia: {info['imagens']} imagem(ns), "
                 f"{info['videos']} vídeo(s) em {info['quadros']} quadros")
+        novas = [(str(m.get("role") or "user"), texto_de(m.get("content")))
+                 for m in msgs if isinstance(m, dict) and m.get("role") != "system"]
+        sessao = None
+        if modo == "retomar":
+            shim, quadros = self.shim, int(req.get("video_quadros") or 0)
+
+            def novos():
+                """Só o que este pedido trouxe: o resto a sessão do CLI já viu."""
+                _, p = separar_com_ferramentas(msgs) if shim else separar(msgs)
+                m = separar_midia(msgs)
+                if m and shim:
+                    m = separar_midia_com_ferramentas(msgs)
+                return p, (self.ponte.preparar_midia(m, quadros)[0] if m else None)
+            sessao = self.sessao_de(req, cid, novos, novas)
         # `temperature` chega e é ignorada: o CLI do Claude Code não a expõe. O
         # analista já manda 0 nas tarefas de julgamento; recusar a chamada por
         # isso seria trocar uma resposta boa por um erro de forma.
@@ -1957,12 +2220,10 @@ class Handler(BaseHTTPRequestHandler):
                                 "tool_choice": req.get("tool_choice")} if self.shim else None),
                        cache_key=str(req.get("prompt_cache_key") or "")[:128],
                        progresso_rotulo=str(req.get("progresso_rotulo") or "")[:40],
+                       sessao=sessao,
                        registro=self.registro(
                            "/v1/chat/completions", req, cid, separar(msgs)[0],
-                           json.dumps(sem_midia(msgs), ensure_ascii=False),
-                           [(str(m.get("role") or "user"), texto_de(m.get("content")))
-                            for m in msgs if isinstance(m, dict) and m.get("role") != "system"],
-                           info))
+                           json.dumps(sem_midia(msgs), ensure_ascii=False), novas, info))
 
     # O caminho legado (backend `arauto-run`): {"ok":…, "result":…}, com o erro
     # em `raw.stderr` porque é ali que o config do analista o procura.
@@ -1976,6 +2237,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         cid, ok = self.conversa_de(req)
         if not ok:
+            return
+        modo = self.modo_sessao(req, cid)
+        if modo is None:
             return
         novo = prompt
         if cid:
@@ -1993,6 +2257,14 @@ class Handler(BaseHTTPRequestHandler):
             self.erro(400, str(e))
             return
         sistema = texto_de(req.get("system") or req.get("sistema") or "")
+        sessao = None
+        if modo == "retomar":
+            quadros = int(req.get("video_quadros") or 0)
+
+            def novos():
+                return novo, (self.ponte.preparar_midia([("texto", novo), *partes], quadros)[0]
+                              if partes else None)
+            sessao = self.sessao_de(req, cid, novos, [("user", novo)])
         self.despachar("/run", req, sistema, prompt,
                        modelo=str(req.get("model") or ""),
                        permissao=str(req.get("permission_mode") or ""),
@@ -2000,7 +2272,7 @@ class Handler(BaseHTTPRequestHandler):
                        negadas=lista(req.get("disallowed_tools")),
                        timeout=int(req.get("timeout_seconds") or 0),
                        esforco=esforco_de(req), blocos=blocos, max_tokens=max_tokens_de(req),
-                       api=api_de(req),
+                       api=api_de(req), sessao=sessao,
                        registro=self.registro("/run", req, cid, sistema, novo, [("user", novo)], info))
 
     # ------------------------------------------------------------- memória
@@ -2021,6 +2293,36 @@ class Handler(BaseHTTPRequestHandler):
             self.erro(400, "conversa_id precisa do histórico, e este arauto subiu com --sem-historico")
             return "", False
         return v, True
+
+    def modo_sessao(self, req, cid):
+        """`nova` ou `retomar` (None: já respondeu 400). Sem conversa_id não
+        há o que retomar: pedido explícito é erro; o padrão do servidor vale
+        só para quem manda conversa."""
+        pedido = req.get("sessao")
+        modo = str(pedido if pedido not in (None, "") else
+                   getattr(self.cfg, "sessao", "") or "nova").strip().lower()
+        if modo not in MODOS_SESSAO:
+            self.erro(400, f"sessao {modo!r} não existe (use: {', '.join(MODOS_SESSAO)})")
+            return None
+        if modo == "retomar" and not cid:
+            if pedido not in (None, ""):
+                self.erro(400, "sessao=retomar precisa de conversa_id: é a conversa do arauto que "
+                               "diz qual sessão do CLI continuar")
+                return None
+            modo = "nova"
+        return modo
+
+    def sessao_de(self, req, cid, novos, novas):
+        """O que chamar() precisa para retomar. `acrescenta` é quantas mensagens
+        o histórico vai ganhar com esta pergunta (as novas com texto e a
+        resposta): é assim que a próxima sabe se a sessão acompanhou a conversa."""
+        teto = req.get("sessao_max_turnos")
+        try:
+            teto = max(0, int(getattr(self.cfg, "sessao_max_turnos", 0) if teto in (None, "") else teto))
+        except (TypeError, ValueError):
+            teto = 0
+        return {"conversa": cid, "novos": novos, "max_turnos": teto,
+                "acrescenta": sum(1 for _, t in novas if t.strip()) + 1}
 
     def registro(self, rota, req, cid, sistema, entrada, novas, midia):
         """O que a thread da chamada grava no histórico quando ela terminar."""
@@ -2138,7 +2440,7 @@ class Handler(BaseHTTPRequestHandler):
                 return 200, {
                     "ok": True, "result": r.texto,
                     "raw": {"stdout": r.texto, "stderr": "", "exit_code": r.saida},
-                    "session_id": r.sessao, "custo_usd": r.custo,
+                    "session_id": r.sessao, "sessao_retomada": r.retomada, "custo_usd": r.custo,
                     "dur_ms": r.dur_ms, "num_turns": r.turnos,
                     "chamada_id": r.chamada_id, "conversa_id": r.conversa_id or None,
                 }
@@ -2181,7 +2483,8 @@ class Handler(BaseHTTPRequestHandler):
             }],
             "usage": uso,
             "arauto": {"dur_ms": r.dur_ms, "custo_usd": r.custo,
-                       "turnos": r.turnos, "sessao": r.sessao, "provedor": r.provedor,
+                       "turnos": r.turnos, "sessao": r.sessao, "sessao_retomada": r.retomada,
+                       "provedor": r.provedor,
                        "chamada_id": r.chamada_id, "conversa_id": r.conversa_id or None},
         }
 
@@ -2357,16 +2660,26 @@ def esforco_de(req):
     return ""
 
 
-def api_de(req):
-    """O campo `api` do pedido: true = Claude e GPT pela API, com a chave;
-    false = pelo CLI. Ausente devolve None (vale o padrão do servidor, que de
-    fábrica é o CLI)."""
-    v = req.get("api")
+def booleano_de(req, campo):
+    """Um campo liga/desliga do pedido: true/false, 1/0, "sim"/"on"…
+    Ausente devolve None (vale o padrão do servidor)."""
+    v = req.get(campo)
     if v is None:
         return None
     if isinstance(v, str):
         return v.strip().lower() in ("1", "true", "sim", "yes", "on")
     return bool(v)
+
+
+def api_de(req):
+    """O campo `api` do pedido: true = Claude e GPT pela API, com a chave;
+    false = pelo CLI. Ausente devolve None (vale o padrão do servidor, que de
+    fábrica é o CLI)."""
+    return booleano_de(req, "api")
+
+
+def ligado_no_ambiente(nome, padrao=""):
+    return os.getenv(nome, padrao).strip().lower() in ("1", "sim", "true", "on", "yes")
 
 
 def max_tokens_de(req):
@@ -2481,6 +2794,33 @@ def separar_com_ferramentas(msgs):
     return "\n\n".join(sistema), "\n\n".join(conversa)
 
 
+def separar_midia_com_ferramentas(msgs):
+    """separar_com_ferramentas() para uma conversa com foto ou vídeo: as mesmas
+    marcas ([papel], ```tool_calls, [tool result]), mas em partes, para as
+    imagens ficarem onde estavam — inclusive a que uma ferramenta devolveu (um
+    print de tela, por exemplo). Sem mídia: None."""
+    conversa = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        papel = str(m.get("role") or "user")
+        if papel == "system":
+            continue
+        partes = partes_de(m.get("content"))
+        if papel == "tool":
+            nome = m.get("name") or ""
+            conversa.append([("texto", f"[tool result for {nome}]" if nome else "[tool result]"), *partes])
+            continue
+        _, bloco = separar_com_ferramentas([{**m, "content": ""}])
+        # bloco = "[papel]\n```tool_calls…```" (ou vazio, sem tool_calls)
+        chamadas = bloco.split("\n", 1)[1] if "\n" in bloco else ""
+        if partes or chamadas:
+            conversa.append([("texto", f"[{papel}]"), *partes, *([("texto", chamadas)] if chamadas else [])])
+    if not any(p[0] != "texto" for ps in conversa for p in ps):
+        return None
+    return [p for ps in conversa for p in ps]
+
+
 def mensagens_nativas(msgs):
     """A conversa no formato OpenAI para mandar como está a uma API compatível,
     no function-calling nativo: só os campos que a API entende (role, content,
@@ -2569,7 +2909,34 @@ def log(*a):
 # ------------------------------------------------------------------- main
 
 
+RE_LINHA_CONF = re.compile(r"^\s*(ARAUTO_[A-Z_]+)\s*=(.*)$")
+
+
+def carregar_conf(caminho):
+    """O arauto.conf no ambiente, como o iniciar.sh faz: só as linhas
+    ARAUTO_…=valor, sem sobrescrever o que já veio do ambiente. Valor vazio
+    vale como "não configurado" (o padrão de cada opção continua valendo)."""
+    with open(caminho, encoding="utf-8-sig", errors="replace") as f:
+        for linha in f:
+            m = RE_LINHA_CONF.match(linha.rstrip("\r\n"))
+            if not m or m.group(1) in os.environ:
+                continue
+            valor = m.group(2).strip()
+            if valor:
+                os.environ[m.group(1)] = valor
+
+
 def flags(argv=None):
+    # --conf vem antes de tudo: os padrões das opções saem do ambiente, e é ele
+    # que o arquivo preenche.
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--conf")
+    conhecidos, _ = pre.parse_known_args(argv)
+    if conhecidos.conf:
+        try:
+            carregar_conf(conhecidos.conf)
+        except OSError as e:
+            pre.error(f"não consegui ler {conhecidos.conf}: {e.strerror or e}")
     p = argparse.ArgumentParser(
         prog="arauto",
         description="Ponte HTTP local entre o analista (ctfmotor) e o CLI do Claude Code.",
@@ -2632,6 +2999,19 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="caminho do ffmpeg, usado para vídeo e para reduzir fotos grandes")
     p.add_argument("--quadros-video", type=int, default=int(os.getenv("ARAUTO_QUADROS_VIDEO", "8")),
                    help="quantos quadros tirar de cada vídeo (padrão: 8; o cliente pode pedir com video_quadros)")
+    p.add_argument("--sessao", default=(os.getenv("ARAUTO_SESSAO") or "nova").strip().lower(),
+                   choices=MODOS_SESSAO,
+                   help="como uma conversa (conversa_id) chega ao claude/codex: nova = um processo por "
+                        "pergunta com o histórico no prompt (o padrão); retomar = continua a sessão que o "
+                        "CLI guardou. O pedido escolhe com o campo sessao")
+    p.add_argument("--sessao-max-turnos", type=int, default=int(os.getenv("ARAUTO_SESSAO_MAX_TURNOS") or 0),
+                   help="com sessao=retomar, depois de N perguntas a conversa vai para uma sessão nova "
+                        "(com o histórico); 0 = sem teto (padrão)")
+    p.add_argument("--ferramentas-com-imagem", action="store_true",
+                   default=ligado_no_ambiente("ARAUTO_FERRAMENTAS_COM_IMAGEM"),
+                   help="com foto ou vídeo no pedido, mantém as ferramentas (function-calling) do "
+                        "cliente; desligado (o padrão), a mídia vai sem ferramentas. O pedido escolhe "
+                        "por chamada com o campo ferramentas_com_imagem (true/false)")
     p.add_argument("--max-corpo-mb", type=int, default=int(os.getenv("ARAUTO_MAX_CORPO_MB", "64")),
                    help="teto de um pedido, em MB, contando fotos e vídeos em base64 (padrão: 64)")
     p.add_argument("--ollama", default=os.getenv("ARAUTO_OLLAMA") or "http://127.0.0.1:11434",
@@ -2654,9 +3034,18 @@ http://127.0.0.1:8765/v1/chat/completions.""")
                    help="não grava nada no histórico (e recusa conversa_id)")
     p.add_argument("--exportar", metavar="ARQUIVO",
                    help="escreve o histórico inteiro em JSON (- = saída padrão) e sai, sem subir o servidor")
+    p.add_argument("--conf", metavar="ARQUIVO",
+                   help="lê as variáveis ARAUTO_… deste arquivo (o arauto.conf) sem sobrescrever as "
+                        "que já estão no ambiente; é como o iniciar.bat sobe o arauto no Windows")
+    p.add_argument("--pid", metavar="ARQUIVO",
+                   help="escreve o pid do arauto neste arquivo enquanto ele está no ar (o iniciar.bat "
+                        "usa para o parar)")
     p.add_argument("-v", "--verboso", action="store_true", help="loga o argv de cada chamada")
     p.add_argument("-V", "--version", action="version", version=f"arauto {VERSAO}")
     cfg = p.parse_args(argv)
+    # O argparse não confere `choices` no valor padrão, que aqui vem do ambiente
+    if cfg.sessao not in MODOS_SESSAO:
+        p.error(f"ARAUTO_SESSAO={cfg.sessao!r} não existe (use: {', '.join(MODOS_SESSAO)})")
     # Chave não tem flag de propósito: argv é público na máquina inteira (`ps`)
     cfg.chaves = chaves_do_ambiente()
     return cfg
@@ -2673,10 +3062,12 @@ def exportar(cfg):
     finally:
         m.fechar()
     if cfg.exportar == "-":
+        if WINDOWS and not sys.stdout.isatty():
+            sys.stdout.reconfigure(encoding="utf-8")  # redirecionado, o padrão seria cp1252
         sys.stdout.write(doc + "\n")
         return 0
     fd = os.open(cfg.exportar, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w") as f:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(doc + "\n")
     log(f"histórico exportado para {cfg.exportar}")
     return 0
@@ -2701,6 +3092,15 @@ class Servidor(ThreadingHTTPServer):
     # rajada de 64 clientes ao mesmo tempo (medido) já tomava "connection reset".
     request_queue_size = 128
     daemon_threads = True
+    # No Windows o SO_REUSEADDR deixa OUTRO programa escutar na mesma porta ao
+    # mesmo tempo (e roubar os pedidos, com o token junto). Lá vale o contrário:
+    # porta exclusiva, e um segundo arauto esbarra em "já está em uso".
+    allow_reuse_address = not WINDOWS
+
+    def server_bind(self):
+        if WINDOWS and hasattr(socket, "SO_EXCLUSIVEADDRUSE"):
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
 
 def abrir(host, porta):
@@ -2716,6 +3116,10 @@ RETENTAR_S = 15
 
 
 def main(argv=None, parar=None):
+    if WINDOWS and not sys.stderr.isatty():
+        # Log num arquivo (iniciar.bat fundo): UTF-8, e um caractere que não
+        # cabe não derruba a thread que ia só registrar uma linha.
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     cfg = flags(argv)
     if cfg.exportar:
         return exportar(cfg)
@@ -2769,13 +3173,27 @@ def main(argv=None, parar=None):
         if u.scheme != "https" and u.hostname not in ("127.0.0.1", "localhost", "::1"):
             log(f"!! {a}: {u.scheme}://{u.hostname} não é HTTPS — a chave vai viajar em texto claro")
 
+    if cfg.pid:
+        with open(cfg.pid, "w") as f:
+            f.write(str(os.getpid()))
+
     # SIGTERM (systemd, kill, `iniciar.sh parar`) encerra igual ao Ctrl+C: sem
     # isto o diretório temporário dos `claude` ficaria para trás.
     parar = parar or threading.Event()
     if threading.current_thread() is threading.main_thread():
         signal.signal(signal.SIGTERM, lambda *_: parar.set())
+    # Com --pid, o arquivo some = pedido para encerrar. É o SIGTERM do Windows
+    # (lá não há sinal que um processo mande a outro): o `iniciar.bat parar`
+    # apaga o arquivo e o arauto sai do jeito certo, limpando o temporário.
+    proxima = time.time() + RETENTAR_S
     try:
-        while not parar.wait(RETENTAR_S if pendentes else 3600):
+        while not parar.wait(1 if cfg.pid else RETENTAR_S if pendentes else 3600):
+            if cfg.pid and not os.path.exists(cfg.pid):
+                log(f"{cfg.pid} sumiu: encerrando a pedido")
+                break
+            if time.time() < proxima - 0.5:
+                continue
+            proxima = time.time() + RETENTAR_S
             for host, porta in list(pendentes):
                 try:
                     servidores.append(abrir(host, porta))
@@ -2790,6 +3208,11 @@ def main(argv=None, parar=None):
         srv.shutdown()
         srv.server_close()
     ponte.fechar()
+    if cfg.pid:
+        try:
+            os.unlink(cfg.pid)
+        except OSError:
+            pass
     return 0
 
 

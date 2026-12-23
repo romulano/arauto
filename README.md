@@ -51,13 +51,13 @@ seu programa ──POST /v1/chat/completions──▶ arauto ──┬─ claude
 
 | o quê | para quê | obrigatório? |
 |---|---|---|
-| Linux ou macOS com **Python 3.10+** | rodar o arauto | sim |
+| Linux, macOS ou Windows com **Python 3.10+** | rodar o arauto | sim |
 | **Claude Code** (`claude`) com login feito | modelos `opus`, `sonnet`, `haiku`, `fable` | ao menos um provedor |
 | **Codex** (`codex`) com login feito | modelos `GPT-…` | opcional |
 | **Ollama** rodando, com algum modelo baixado | modelos `ollama:<nome>`, 100% locais | opcional |
 | **Chave de API** da Anthropic, da OpenAI, do OpenRouter, da NotHoly ou da NVIDIA | Claude e GPT com `"api": true`, e os modelos `openrouter:…`, `notholy:…` e `nvidia:…`, sem CLI nenhum | opcional |
 | **ffmpeg** | vídeo e fotos grandes ou em HEIC | opcional |
-| `curl` | o `./iniciar.sh status` e os exemplos | recomendado |
+| `curl` | o `./iniciar.sh status` e os exemplos (o Windows 10 e 11 já trazem o `curl.exe`) | recomendado |
 
 Confira o que já existe:
 
@@ -122,6 +122,33 @@ curl -s localhost:8765/v1/chat/completions \
 A resposta vem em `choices[0].message.content`. Para parar: `./iniciar.sh parar`.
 Para rodar no terminal, com o log na tela: `./iniciar.sh` (Ctrl+C sai).
 
+### No Windows
+
+Sem Docker e sem WSL: o `iniciar.bat` faz o mesmo que o `iniciar.sh`, com os
+mesmos comandos e o mesmo `arauto.conf`.
+
+```bat
+iniciar.bat status    &rem na primeira vez cria o arauto.conf
+notepad arauto.conf
+iniciar.bat fundo     &rem numa janela minimizada, log em arauto.log
+iniciar.bat status
+iniciar.bat parar
+```
+
+O `claude` e o `codex` que o npm instala no Windows são `claude.cmd` e
+`codex.cmd`, que só abrem pelo `cmd.exe` — e ele lê de novo a linha de comando,
+onde `&`, `|`, `<`, `>`, `^` e `%` viram comando. O prompt nunca passa por ali (vai
+pelo stdin), mas o nome do modelo vem do pedido; por isso, antes de abrir um
+`.cmd`, o arauto confere a linha e **recusa** a chamada se algum argumento traz
+um desses caracteres. O `parar` apaga o `arauto.pid`, e o arauto encerra sozinho,
+limpando o temporário (o Windows não tem SIGTERM); só se ele não sair em 15s é
+que o `taskkill` encerra a árvore à força.
+
+Cuidado com pasta sincronizada: se o arauto estiver no OneDrive (a Área de
+Trabalho costuma estar) e você puser chave de API no `arauto.conf`, a chave vai
+para a nuvem junto. Nesse caso, prefira deixar a chave no ambiente
+(`setx ARAUTO_OPENAI_KEY ...`) ou o arauto numa pasta fora do OneDrive.
+
 ### 6. Aponte seus programas para ele
 
 Qualquer cliente compatível com a OpenAI funciona trocando a URL base para
@@ -164,6 +191,9 @@ argumentos extras vão direto ao `arauto.py` (`./iniciar.sh -e high`).
 | `ARAUTO_FFMPEG` | `ffmpeg` do PATH | caminho do ffmpeg. |
 | `ARAUTO_QUADROS_VIDEO` | `8` | quantos quadros tirar de cada vídeo. |
 | `ARAUTO_MAX_CORPO_MB` | `64` | teto de um pedido, contando fotos e vídeos em base64. |
+| `ARAUTO_SESSAO` | `nova` | `retomar` continua as conversas na sessão que o CLI guardou. Veja [Sessão do CLI](#sessão-do-cli-nova-ou-retomar). |
+| `ARAUTO_SESSAO_MAX_TURNOS` | `0` | com `retomar`, quantas perguntas uma sessão aguenta antes de começar outra (0 = sem teto). |
+| `ARAUTO_FERRAMENTAS_COM_IMAGEM` | `0` | `1` mantém as ferramentas do cliente (function-calling) quando o pedido traz foto ou vídeo. Veja [Fotos e vídeos](#fotos-e-vídeos). |
 | `ARAUTO_JOB_TETO` | `1800` | quanto um trabalho que virou ticket pode rodar, em segundos. |
 
 Os comandos do dia a dia:
@@ -175,6 +205,8 @@ Os comandos do dia a dia:
 ./iniciar.sh parar                    # encerra (espera soltar as portas)
 ./iniciar.sh exportar historico.json  # o histórico inteiro em JSON (0600)
 ```
+
+No Windows, os mesmos comandos com `iniciar.bat` no lugar de `./iniciar.sh`.
 
 ## Escolhendo a IA
 
@@ -272,7 +304,9 @@ O que vale nesses três caminhos:
 - Ela entra **só pelo `arauto.conf` ou pelo ambiente**. Não existe flag, porque
   argv é público na máquina inteira (`ps`), e nenhum pedido HTTP consegue
   informar ou trocar chave ou endereço.
-- O `iniciar.sh` deixa o `arauto.conf` em `0600`, e ele está fora do git.
+- O `iniciar.sh` deixa o `arauto.conf` em `0600`, e ele está fora do git. (No
+  Windows, valem as permissões da pasta do usuário; veja o cuidado com o OneDrive
+  em [No Windows](#no-windows).)
 - Ao subir, o arauto **tira as chaves do ambiente**: o `claude`, o `codex` e o
   `ffmpeg` que ele abre não as herdam.
 - A chave não aparece no log, no `/healthz` (que só diz **se** há chave, em
@@ -346,6 +380,21 @@ cada um com o instante; foto acima de ~3,5 MB ou em formato que o Claude não l�
 (HEIC, BMP…) é convertida em JPEG. As duas coisas usam o `ffmpeg`. O `/healthz`
 diz o que a ponte aceita em `midia`.
 
+**Foto com function-calling** (`tools` de função, no formato da OpenAI). De
+fábrica, quando o pedido traz foto ou vídeo, as ferramentas do cliente ficam de
+fora e o modelo só descreve o que vê. Para um agente que olha a tela e decide o
+próximo clique, ligue as duas juntas:
+
+- no pedido: `"ferramentas_com_imagem": true` (ou `false`, para desligar numa
+  chamada mesmo com o servidor ligado);
+- no servidor: `ARAUTO_FERRAMENTAS_COM_IMAGEM=1` ou `--ferramentas-com-imagem`.
+
+Ligado, a conversa vai com as mesmas marcas do function-calling em texto
+(`[user]`, `[assistant]` com o bloco ` ```tool_calls `, `[tool result for …]`) e
+cada imagem no lugar onde estava, inclusive a que uma ferramenta devolveu (um
+print de tela no `content` da mensagem `role: tool`). O modelo continua **sem
+ferramenta própria**: ele só pede, e quem executa é o cliente.
+
 ## Histórico e conversas
 
 Toda pergunta fica num SQLite **local, só do dono** (arquivo `0600`, pasta `0700`):
@@ -375,6 +424,46 @@ Essas rotas só abrem **a partir desta máquina** (127.0.0.1) quando não há to
 com `ARAUTO_TOKEN`, pedem o token. Para levar o histórico embora:
 `./iniciar.sh exportar historico.json` (o arquivo sai `0600`).
 
+### Sessão do CLI: `nova` ou `retomar`
+
+De fábrica (`"sessao": "nova"`), cada pergunta sobe um `claude`/`codex` novo, sem
+sessão no disco, e a conversa vai inteira no prompt a cada vez. É o mais
+previsível: nada do que o CLI pensou numa pergunta vaza para a próxima.
+
+Com `"sessao": "retomar"` (e um `conversa_id`), a conversa continua **na sessão
+que o próprio CLI guardou** (`claude -p --resume <id>`, `codex exec resume <id>`):
+só a mensagem nova vai, e o modelo lembra também o que fez entre as respostas. Serve
+para um agente de vários passos (um assistente de voz, uma automação que olha a
+tela); para perguntas soltas, o de fábrica é melhor.
+
+- **No servidor:** `ARAUTO_SESSAO=retomar` (ou `--sessao retomar`) vale para quem
+  manda `conversa_id`; pergunta sem conversa continua avulsa. O pedido troca por
+  chamada com `"sessao": "nova"` ou `"retomar"`.
+- **Teto:** `ARAUTO_SESSAO_MAX_TURNOS=20` (ou `"sessao_max_turnos"` no pedido)
+  passa a conversa para uma sessão nova a cada 20 perguntas, levando o histórico
+  do arauto — para o modelo não se perder numa sessão longa demais. `0` = sem teto.
+- **Se não der para retomar** (a sessão sumiu, o CLI foi atualizado, a conversa
+  andou sem ela com uma chamada `nova` no meio, trocou de Claude para GPT), a
+  pergunta vai numa sessão nova com o histórico do arauto, como no modo de fábrica.
+  O histórico do arauto continua sendo a fonte da verdade.
+- A resposta diz o que aconteceu: `arauto.sessao` (o id da sessão do CLI) e
+  `arauto.sessao_retomada` (true/false).
+- O pedido **nunca escolhe o id da sessão**: só retoma a que o arauto criou para
+  aquela conversa. Sem isso, quem alcança a porta poderia abrir as suas sessões
+  pessoais do Claude Code.
+- **Duas perguntas ao mesmo tempo** na mesma conversa: a primeira retoma a sessão
+  e a outra vai numa sessão nova com o histórico, para dois CLIs não escreverem na
+  mesma sessão juntos.
+- As sessões ficam onde o CLI guarda as dele (`~/.claude`, `~/.codex`), com a
+  pasta de trabalho fixa `sessoes/` ao lado do histórico, para continuarem depois
+  de reiniciar o arauto. `DELETE /v1/conversas/<id>` esquece a ligação. Elas não
+  se misturam com as suas: as do `codex exec` não entram na lista do app do Codex,
+  e as do `claude` ficam no projeto da pasta `sessoes/`, fora do `claude --resume`
+  das suas pastas.
+- O uso (`usage`) é o da pergunta, também no Codex, que ao retomar informa o total
+  da sessão: o arauto desconta o que já tinha contado.
+- Testado com o Claude Code 2.1.356 e o Codex CLI 0.180.
+
 ## Segurança: o que um pedido não consegue
 
 Um pedido HTTP não liga ferramenta nem afrouxa permissão. `permission_mode` aceita
@@ -394,6 +483,9 @@ outro endereço (uma rede Docker, a rede local), configure o `ARAUTO_TOKEN`.
 ```bash
 python3 teste_arauto.py
 ```
+
+No Windows, `py -3 teste_arauto.py`: os CLIs falsos viram um `.cmd` que roda o
+script, do jeito que o npm instala o `claude` e o `codex` de verdade.
 
 Nenhum teste gasta IA de verdade: o `claude`, o `codex`, o Ollama e as APIs por
 chave dos testes são falsos e registram o que receberam (argv, stdin, cwd, permissão dos arquivos), e o
@@ -547,9 +639,14 @@ resposta decide o próximo passo, não em tudo.
 --colibri-url URL       coli serve local (padrão http://127.0.0.1:8000/v1; chave opcional: ARAUTO_COLIBRI_KEY)
 --api                   Claude e GPT pela API quando o pedido não traz o campo api
 --max-tokens 16000      teto da resposta na API da Anthropic sem max_tokens no pedido
+--sessao nova           nova|retomar: como uma conversa chega ao claude/codex (o pedido escolhe com sessao)
+--sessao-max-turnos 0   com retomar, perguntas por sessão antes de começar outra (0 = sem teto)
+--ferramentas-com-imagem  com foto ou vídeo, mantém as ferramentas do cliente (o pedido escolhe com ferramentas_com_imagem)
 --db ARQUIVO            o SQLite do histórico (padrão: ~/.local/share/arauto/arauto.db)
 --sem-historico         não grava nada no histórico
 --exportar ARQUIVO      escreve o histórico em JSON (- = tela) e sai
+--conf ARQUIVO          lê as ARAUTO_… do arquivo, sem vencer o ambiente (o iniciar.bat usa)
+--pid ARQUIVO           grava o pid ali; apagar o arquivo encerra o arauto (o iniciar.bat usa)
 -v, --verboso           loga o argv de cada chamada
 ```
 
