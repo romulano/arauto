@@ -160,8 +160,10 @@ ev({"type": "item.completed", "item": {"id": "item_0", "type": "reasoning", "tex
 ev({"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": "rascunho"}})
 ev({"type": "item.completed", "item": {"id": "item_2", "type": "agent_message",
     "text": f"CODEX {modelo} IMAGENS={len(imagens)}: " + entrada.strip()[:60]}})
-ev({"type": "turn.completed", "usage": {"input_tokens": 100, "cached_input_tokens": 80,
-    "output_tokens": 7, "reasoning_output_tokens": 2}})
+# como o exec de verdade: ao retomar, o uso informado é o da sessão inteira
+vezes = int(os.environ.get("FALSO_TURNOS_DA_SESSAO", "1")) if "resume" in argv else 1
+ev({"type": "turn.completed", "usage": {"input_tokens": 100 * vezes, "cached_input_tokens": 80 * vezes,
+    "output_tokens": 7 * vezes, "reasoning_output_tokens": 2 * vezes}})
 '''
 
 
@@ -1042,7 +1044,11 @@ class SessaoRetomar(Base):
         c1 = self.chamada_codex()
         self.assertNotIn("--ephemeral", c1["argv"])
         self.assertNotIn("resume", c1["argv"])
+        os.environ["FALSO_TURNOS_DA_SESSAO"] = "2"
+        self.addCleanup(os.environ.pop, "FALSO_TURNOS_DA_SESSAO", None)
         b = self.fala("segunda", sessao="retomar", model="gpt-6.2-sol")
+        self.assertEqual((b["usage"]["prompt_tokens"], b["usage"]["completion_tokens"]), (100, 7),
+                         "o codex informa a sessão inteira; a pergunta é só a diferença")
         c2 = self.chamada_codex()
         self.assertEqual(c2["argv"][-2:], ["resume", a["arauto"]["sessao"]])
         self.assertEqual(c2["stdin"], "segunda")

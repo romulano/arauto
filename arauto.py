@@ -577,7 +577,9 @@ CREATE TABLE IF NOT EXISTS sessoes_cli (
     sessao TEXT NOT NULL,
     turnos INTEGER NOT NULL,
     mensagens INTEGER NOT NULL,
-    usada REAL NOT NULL
+    usada REAL NOT NULL,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0
 );
 """
 RE_CONVERSA = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
@@ -611,6 +613,10 @@ class Memoria:
         with self.lock:
             self.db.execute("PRAGMA journal_mode=WAL")
             self.db.executescript(ESQUEMA)
+            colunas = {l[1] for l in self.db.execute("PRAGMA table_info(sessoes_cli)")}
+            for c in ("tokens_in", "tokens_out"):
+                if c not in colunas:
+                    self.db.execute(f"ALTER TABLE sessoes_cli ADD COLUMN {c} INTEGER NOT NULL DEFAULT 0")
             self.db.execute("PRAGMA user_version=1")
 
     def fechar(self):
@@ -673,11 +679,12 @@ class Memoria:
                                 (conversa_id,)).fetchone()[0]
         return (dict(s) if s else None), n
 
-    def guardar_sessao_cli(self, conversa_id, provedor, sessao, turnos, mensagens):
+    def guardar_sessao_cli(self, conversa_id, provedor, sessao, turnos, mensagens, tokens_in=0, tokens_out=0):
         with self.lock:
             self.db.execute(
-                "INSERT OR REPLACE INTO sessoes_cli (conversa_id, provedor, sessao, turnos, mensagens, usada)"
-                " VALUES (?,?,?,?,?,?)", (conversa_id, provedor, sessao, turnos, mensagens, time.time()))
+                "INSERT OR REPLACE INTO sessoes_cli (conversa_id, provedor, sessao, turnos, mensagens, usada,"
+                " tokens_in, tokens_out) VALUES (?,?,?,?,?,?,?,?)",
+                (conversa_id, provedor, sessao, turnos, mensagens, time.time(), tokens_in, tokens_out))
 
     def esquecer_sessao_cli(self, conversa_id):
         with self.lock:
@@ -1361,9 +1368,18 @@ class Ponte:
             r.dur_ms = int((time.time() - t0) * 1000)
             if persistir:
                 if r.ok and r.sessao:
+                    # O `codex exec` conta o uso a partir do zero em cada
+                    # processo, e ao retomar o primeiro total que ele vê é o da
+                    # sessão inteira: o que ele chama de uso do turno é a soma de
+                    # todos. O desta pergunta é a diferença para o total guardado.
+                    total_in, total_out = r.tokens_in, r.tokens_out
+                    if codex and resumir:
+                        r.tokens_in = max(0, total_in - int(guardada["tokens_in"] or 0))
+                        r.tokens_out = max(0, total_out - int(guardada["tokens_out"] or 0))
                     self.memoria.guardar_sessao_cli(sessao["conversa"], r.provedor, r.sessao,
                                                     turnos_antes + 1 if resumir else 1,
-                                                    n_antes + int(sessao.get("acrescenta") or 0))
+                                                    n_antes + int(sessao.get("acrescenta") or 0),
+                                                    total_in if codex else 0, total_out if codex else 0)
                     r.retomada = bool(resumir)
                 else:
                     # Falhou no meio: a sessão pode ter ficado com uma pergunta
